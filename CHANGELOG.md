@@ -1,5 +1,9 @@
 # HealRanks
 
+## 0.3.4
+
+- Fixed: 0.3.3 didn't load ("FontString:SetText(): Font not set").
+
 ## 0.3.3
 
 - Fixed: the font list could close or jump while you scrolled it.

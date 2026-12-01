@@ -228,7 +228,11 @@ local function newEnv(opts)
     self.font = obj.font
   end
   function Region:GetFontObject() return self.fontObject end
+  -- Like the game: text on a font string with no font (no template, SetFont or font object) is an error.
   function Region:SetText(t)
+    if not (self.template or self.font or self.fontObject) then
+      error("FontString:SetText(): Font not set", 2)
+    end
     self.text = t
     self.textSets = (self.textSets or 0) + 1
   end
@@ -303,7 +307,7 @@ local function newEnv(opts)
     self.scripts.OnClick(self)
   end
   function Frame:CreateTexture() return setmetatable({}, Region) end
-  function Frame:CreateFontString() return setmetatable({}, Region) end
+  function Frame:CreateFontString(_, _, template) return setmetatable({ template = template }, Region) end
 
   env.frames = {}
   _G.HealRanksFrame, _G.HealRanksOptions = nil, nil

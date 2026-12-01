@@ -203,10 +203,12 @@ function core.PreloadFonts()
   local added = false
   for _, name in ipairs(core.Fonts()) do
     if not preloaded[name] then
-      local fs = preloader:CreateFontString(nil, "OVERLAY")
+      -- A template gives it a font from the start; the font goes on before the text (SetText on a
+      -- font string with no font raises "Font not set", which stopped 0.3.3 loading).
+      local fs = preloader:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
       fs:SetPoint("BOTTOMLEFT", preloader, "BOTTOMLEFT", 0, 0)
-      fs:SetText(PRELOAD_TEXT)
       core.StyleFont(fs, name, 12)
+      fs:SetText(PRELOAD_TEXT)
       preloaded[name] = fs
       added = true
     end
@@ -1013,12 +1015,12 @@ local function init()
   SLASH_HEALRANKS2 = "/hranks"
   SlashCmdList.HEALRANKS = slash
 
-  core.PreloadFonts()
   createHeader()
   rebuild()
   if ns.Options then
     ns.Options.Init(core)
   end
+  core.PreloadFonts() -- last: a nicety, it must never stop the stack being built
   C_Timer.After(LATE_REREAD, rereadBook)
   for _, e in ipairs({ "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_EQUIPMENT_CHANGED",
     "PLAYER_DAMAGE_DONE_MODS", "TRAIT_CONFIG_UPDATED", "PLAYER_TALENT_UPDATE", "SPELL_DATA_LOAD_RESULT" }) do
