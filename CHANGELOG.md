@@ -1,5 +1,12 @@
 # HealRanks
 
+## 0.3.2
+
+- The font is chosen from a dropdown, each font shown in itself, with a sample row in your font and size.
+- Fixed: picking a font could leave the stack's text blank (or unchanged) until you picked another. Fonts are
+  loaded in the background first, the text is drawn again a moment after a change, and a font the game can't
+  use falls back to the default.
+
 ## 0.3.1
 
 - Fixed: after logging in or reloading, the stack could stay empty (and some heals were missing from the options)

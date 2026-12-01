@@ -148,29 +148,58 @@ local function build()
   label(show, "While unlocked it always shows, so you can place it.", "GameFontDisableSmall", 20,
     -24 - 24 * #R.SHOW_MODES)
 
-  local look = section("Look", 140)
-  controls.fontPrev, controls.font, controls.fontNext = stepper(look, "Font", -22, function()
-    O.CycleFont(-1)
-  end, function()
-    O.CycleFont(1)
-  end)
-  controls.fontPrev:SetText("<")
-  controls.fontNext:SetText(">")
-  controls.sizeMinus, controls.size, controls.sizePlus = stepper(look, "Font size", -50, function()
+  local look = section("Look", 172)
+  if MenuUtil then
+    -- A dropdown of every font, each entry drawn in its own font (Blizzard's menu, as BugSack's).
+    label(look, "Font", "GameFontHighlight", 16, -26)
+    local menu = CreateFrame("DropdownButton", nil, look, "WowStyle1DropdownTemplate")
+    menu:SetPoint("TOPLEFT", look, "TOPLEFT", 150, -20)
+    menu:SetWidth(180)
+    menu:SetupMenu(function(_, root)
+      if root.SetScrollMode then
+        root:SetScrollMode(20 * 20)
+      end
+      for _, name in ipairs(core.Fonts()) do
+        local entry = root:CreateRadio(name, function()
+          return core.Settings().font == name
+        end, function()
+          core.SetFont(name)
+          O.Refresh()
+        end)
+        entry:AddInitializer(function(button)
+          if button.fontString then
+            core.StyleFont(button.fontString, name, 13)
+          end
+        end)
+      end
+    end)
+    controls.fontMenu = menu
+  else
+    controls.fontPrev, controls.font, controls.fontNext = stepper(look, "Font", -22, function()
+      O.CycleFont(-1)
+    end, function()
+      O.CycleFont(1)
+    end)
+    controls.fontPrev:SetText("<")
+    controls.fontNext:SetText(">")
+  end
+  -- A sample row in the chosen font and size.
+  controls.preview = label(look, "", "GameFontHighlight", 150, -52)
+  controls.sizeMinus, controls.size, controls.sizePlus = stepper(look, "Font size", -82, function()
     core.SetFontSize(core.Settings().fontSize - 1)
     O.Refresh()
   end, function()
     core.SetFontSize(core.Settings().fontSize + 1)
     O.Refresh()
   end)
-  controls.alphaMinus, controls.alpha, controls.alphaPlus = stepper(look, "Opacity", -78, function()
+  controls.alphaMinus, controls.alpha, controls.alphaPlus = stepper(look, "Opacity", -110, function()
     core.SetAlpha(core.Settings().alpha - 0.1)
     O.Refresh()
   end, function()
     core.SetAlpha(core.Settings().alpha + 0.1)
     O.Refresh()
   end)
-  controls.bgMinus, controls.bg, controls.bgPlus = stepper(look, "Background", -106, function()
+  controls.bgMinus, controls.bg, controls.bgPlus = stepper(look, "Background", -138, function()
     core.SetBgAlpha(core.Settings().bgAlpha - 0.1)
     O.Refresh()
   end, function()
@@ -284,12 +313,25 @@ function O.Refresh(combat)
     c:SetChecked(key == s.show)
     enable(c, not combat)
   end
-  controls.font:SetText(s.font)
+  if controls.fontMenu then
+    local menu = controls.fontMenu
+    if menu.GenerateMenu then
+      menu:GenerateMenu() -- shows the current font as its text
+    end
+    if menu.Text then
+      core.StyleFont(menu.Text, s.font, 13)
+    end
+    enable(menu, not combat)
+  else
+    controls.font:SetText(s.font)
+    enable(controls.fontPrev, not combat)
+    enable(controls.fontNext, not combat)
+  end
+  controls.preview:SetText("R5   804   322/s   4.23/m")
+  core.StyleFont(controls.preview, s.font, s.fontSize)
   controls.size:SetText(tostring(s.fontSize))
   controls.alpha:SetText(percent(s.alpha))
   controls.bg:SetText(percent(s.bgAlpha))
-  enable(controls.fontPrev, not combat)
-  enable(controls.fontNext, not combat)
   enable(controls.sizeMinus, not combat and s.fontSize > R.FONT_SIZES.min)
   enable(controls.sizePlus, not combat and s.fontSize < R.FONT_SIZES.max)
   enable(controls.alphaMinus, not combat and s.alpha > 0.1)
@@ -350,6 +392,7 @@ function O.Init(c)
     end
   end
   panel:SetScript("OnShow", function()
+    core.PreloadFonts() -- fonts other addons registered since login
     O.Refresh()
   end)
 end

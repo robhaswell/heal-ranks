@@ -213,10 +213,20 @@ local function newEnv(opts)
   function Region:SetSize(w, h) self.w, self.h = w, h end
   function Region:Show() self.shown = true end
   function Region:Hide() self.shown = false end
-  function Region:SetFont(path, size, flags) self.font = { path, size, flags } end
+  -- A font file the client can't use (env.badFonts[path]) fails like the real SetFont: false, font unchanged.
+  function Region:SetFont(path, size, flags)
+    if env.badFonts and env.badFonts[path] then
+      return false
+    end
+    self.font = { path, size, flags }
+    return true
+  end
   function Region:GetStringHeight() return 150 end
   function Region:SetColorTexture(r, g, b, a) self.color = { r, g, b, a } end
-  function Region:SetText(t) self.text = t end
+  function Region:SetText(t)
+    self.text = t
+    self.textSets = (self.textSets or 0) + 1
+  end
   function Region:GetText() return self.text end
   function Region:SetAlpha(a) self.alpha = a end
 
@@ -270,6 +280,9 @@ local function newEnv(opts)
   function Frame:SetFrameStrata() end
   function Frame:RegisterForDrag() end
   function Frame:SetScrollChild(c) self.child = c end
+  function Frame:SetWidth(w) self.w = w end
+  function Frame:SetupMenu(fn) self.menuGen = fn end
+  function Frame:GenerateMenu() self.generated = (self.generated or 0) + 1 end
   function Frame:SetText(t) self.text = t end
   function Frame:SetEnabled(on) self.enabled = on and true or false end
   function Frame:SetChecked(on) self.checked = on and true or false end
@@ -298,6 +311,9 @@ local function newEnv(opts)
     local f = setmetatable({ kind = kind, name = name, parent = parent, template = template, attrs = {}, refs = {},
       points = {}, scripts = {}, hooks = {}, events = {}, shown = true }, Frame)
     f.protected = template ~= nil and template:find("Secure", 1, true) ~= nil
+    if kind == "DropdownButton" then
+      f.Text = setmetatable({}, Region)
+    end
     if name then
       _G[name] = f
     end
@@ -407,12 +423,36 @@ local function newEnv(opts)
   _G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) env.messages[#env.messages + 1] = m end }
   _G.SlashCmdList = {}
   _G.UISpecialFrames = {}
+  -- opts.menu: the client's Blizzard menu (MenuUtil, DropdownButton).
+  _G.MenuUtil = opts.menu and {} or nil
+  -- Opens a dropdown's menu: its entries ({ text, selected(), pick(), font = what it draws in }).
+  function env.openMenu(menu)
+    local entries = {}
+    local root = { SetScrollMode = function() end }
+    function root:CreateRadio(text, isSelected, setSelected)
+      local e = { text = text, inits = {} }
+      function e:AddInitializer(fn) self.inits[#self.inits + 1] = fn end
+      e.selected, e.pick = isSelected, setSelected
+      entries[#entries + 1] = e
+      return e
+    end
+    menu.menuGen(menu, root)
+    for _, e in ipairs(entries) do
+      local button = { fontString = setmetatable({}, Region) }
+      for _, fn in ipairs(e.inits) do
+        fn(button)
+      end
+      e.font = button.fontString.font
+    end
+    return entries
+  end
   _G.LibStub = opts.lsm and function(name)
     if name == "LibSharedMedia-3.0" then
       return {
-        List = function() return { "Friz Quadrata TT", "Expressway" } end,
+        List = function() return { "Friz Quadrata TT", "Expressway", opts.lsmBroken and "Broken" or nil } end,
         Fetch = function(_, _, font)
-          return ({ Expressway = "Fonts\\Expressway.ttf", ["Friz Quadrata TT"] = "Fonts/FRIZQT__.TTF" })[font]
+          return ({ Expressway = "Fonts\\Expressway.ttf", ["Friz Quadrata TT"] = "Fonts/FRIZQT__.TTF",
+            Broken = "Interface\\AddOns\\Gone\\gone.ttf" })[font]
         end,
       }
     end
@@ -848,6 +888,56 @@ function tests.font_and_opacity()
   local env2 = newEnv()
   env2.load({ font = "Expressway" })
   T.eq(rowFor(env2, 331).avgText.font[1], "Fonts\\FRIZQT__.TTF")
+end
+
+function tests.font_dropdown_with_previews()
+  local env = newEnv({ menu = true, lsm = true })
+  env.load(nil)
+  SlashCmdList.HEALRANKS("")
+  local c = env.ns.Options.controls
+  T.ok(c.fontMenu and not c.fontNext, "a dropdown when the client has Blizzard's menu")
+  local entries = env.openMenu(c.fontMenu)
+  local names = {}
+  for i, e in ipairs(entries) do
+    names[i] = e.text
+  end
+  T.eq(names, { "Friz Quadrata", "Arial Narrow", "Morpheus", "Skurri", "Expressway" })
+  T.eq(entries[2].font, { "Fonts\\ARIALN.TTF", 13, "" }, "each entry drawn in its own font")
+  T.eq(entries[5].font[1], "Fonts\\Expressway.ttf")
+  T.ok(entries[1].selected() and not entries[2].selected())
+  T.eq(c.preview.font, { "Fonts\\FRIZQT__.TTF", 10, "" }, "the sample row in the current font and size")
+  entries[2].pick()
+  T.eq(HealRanksDB.font, "Arial Narrow")
+  T.eq(rowFor(env, 331).avgText.font[1], "Fonts\\ARIALN.TTF")
+  T.eq(c.preview.font[1], "Fonts\\ARIALN.TTF")
+  T.eq(c.fontMenu.Text.font[1], "Fonts\\ARIALN.TTF", "the dropdown shows the font in itself")
+  T.ok(c.preview.text:find("/s", 1, true))
+  env.fire("PLAYER_REGEN_DISABLED")
+  env.combat = true
+  T.eq(c.fontMenu.enabled, false, "no font changes in combat")
+end
+
+function tests.unusable_font_falls_back_and_text_is_redrawn()
+  local env = newEnv({ menu = true, lsm = true, lsmBroken = true })
+  env.badFonts = { ["Interface\\AddOns\\Gone\\gone.ttf"] = true }
+  env.load(nil)
+  SlashCmdList.HEALRANKS("")
+  local c = env.ns.Options.controls
+  local broken
+  for _, e in ipairs(env.openMenu(c.fontMenu)) do
+    if e.text == "Broken" then
+      broken = e
+    end
+  end
+  T.eq(broken.font[1], "Fonts\\FRIZQT__.TTF", "an entry whose font fails is drawn in the default")
+  broken.pick()
+  local avg = rowFor(env, 331).avgText
+  T.eq(avg.font[1], "Fonts\\FRIZQT__.TTF", "text never left without a usable font")
+  T.eq(avg.text, "46")
+  local sets = avg.textSets
+  env.runTimers() -- a moment later every font string is styled and drawn again
+  T.ok(avg.textSets > sets, "text drawn again for a font the client was still loading")
+  T.eq(avg.text, "46")
 end
 
 -- The standalone options window (no Settings API).

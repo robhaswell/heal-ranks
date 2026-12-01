@@ -144,9 +144,45 @@ local function fontPath(name)
   local path = lsm and lsm.Fetch and lsm:Fetch("font", name, true)
   return path or R.FONTS[1].path
 end
+core.FontPath = fontPath
+
+-- Sets a font string's font, falling back to the game's default when the client can't use the file
+-- (SetFont returns false: a missing or broken font, often one another addon registered), and draws
+-- its text again: a font file the client hasn't loaded yet can leave the text blank until then.
+-- Font strings aren't protected, so this is safe in combat.
+function core.StyleFont(fs, name, size)
+  if fs:SetFont(fontPath(name), size, "") == false then
+    fs:SetFont(R.FONTS[1].path, size, "")
+  end
+  local text = fs.GetText and fs:GetText()
+  if text and text ~= "" then
+    fs:SetText("")
+    fs:SetText(text)
+  end
+end
 
 local function styleFont(fs)
-  fs:SetFont(fontPath(db.font), db.fontSize, "")
+  core.StyleFont(fs, db.font, db.fontSize)
+end
+
+-- Every font the options offer, drawn once off screen so the client has loaded the files before one
+-- is picked (a font's first use can draw nothing). LibSharedMedia's list can grow as addons load, so
+-- this runs again when the options open; each font is loaded once.
+local preloader, preloaded = nil, {}
+function core.PreloadFonts()
+  if not preloader then
+    preloader = CreateFrame("Frame", nil, UIParent)
+    preloader:SetSize(1, 1)
+    preloader:SetPoint("BOTTOMLEFT", UIParent, "TOPLEFT", -100, 100) -- off screen
+  end
+  for _, name in ipairs(core.Fonts()) do
+    if not preloaded[name] then
+      local fs = preloader:CreateFontString(nil, "OVERLAY")
+      core.StyleFont(fs, name, 12)
+      fs:SetText("R0123456789/sm?")
+      preloaded[name] = fs
+    end
+  end
 end
 
 -- --------------------------------------------------------------------------- spells
@@ -733,6 +769,23 @@ function core.SetLocked(locked)
   return true
 end
 
+-- Every font string the stack draws, styled and drawn again (see core.StyleFont): a moment after a
+-- font change, for a font file the client was still loading.
+local function restyle()
+  for _, row in ipairs(rows) do
+    for _, key in ipairs({ "rankText", "avgText", "hpsText", "hpmText" }) do
+      styleFont(row[key])
+    end
+    for _, badge in ipairs(row.badges) do
+      styleFont(badge.label)
+    end
+  end
+  for _, title in ipairs(titles) do
+    styleFont(title)
+  end
+  redraw()
+end
+
 function core.SetFont(name)
   if not outOfCombat() then
     return false
@@ -740,6 +793,7 @@ function core.SetFont(name)
   db.font = name
   layout()
   redraw()
+  C_Timer.After(0.2, restyle)
   return true
 end
 
@@ -750,6 +804,7 @@ function core.SetFontSize(n)
   db.fontSize = R.ClampFontSize(n)
   layout()
   redraw()
+  C_Timer.After(0.2, restyle)
   return true
 end
 
@@ -908,6 +963,7 @@ local function init()
   SLASH_HEALRANKS2 = "/hranks"
   SlashCmdList.HEALRANKS = slash
 
+  core.PreloadFonts()
   createHeader()
   rebuild()
   if ns.Options then
