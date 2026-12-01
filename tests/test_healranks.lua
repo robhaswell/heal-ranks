@@ -684,6 +684,31 @@ function tests.new_rank_in_combat_waits()
   T.eq(HealRanks2.attrs.spell, 959, "an unpicked key follows the new top rank (two below it)")
 end
 
+function tests.spellbook_still_loading_at_login()
+  -- In game (2026-12-01) the login read had Lesser Healing Wave but not Healing Wave, and no
+  -- SPELLS_CHANGED came once the book was complete.
+  local env = newEnv()
+  local full = env.spells
+  env.spells = {}
+  env.load({ locked = true })
+  T.eq(shownNames(env), {})
+  env.spells = full
+  env.runTimers() -- no event: the re-read after a few seconds finds it
+  T.eq(shownNames(env), { "Healing Wave" })
+  T.eq(casting(3), { 913, 939, 8005 })
+  T.eq(env.drivers["HealRanksFrame:visibility"], "[group] show; hide")
+end
+
+function tests.rereads_stop_for_unlearned_spells()
+  local env = newEnv({ class = "PRIEST" }) -- Greater Heal and Heal not learned
+  env.load({ locked = true })
+  for _ = 1, 30 do
+    env.runTimers()
+  end
+  T.eq(#env.timers, 0, "a bounded number of re-reads")
+  T.eq(shownNames(env), { "Flash Heal" })
+end
+
 function tests.stats_wait_for_tooltips_and_skip_secrets()
   local env = newEnv()
   env.unloaded = true

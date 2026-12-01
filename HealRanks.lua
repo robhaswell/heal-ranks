@@ -43,6 +43,13 @@ local isHeal = {} -- [spell name] = its text mentions healing
 local pending = {} -- work deferred until combat ends: rebuild, stats, stopMove
 local statsQueued = false
 local retries = 0
+-- At login the client can hand out a spellbook that is still filling in (2026-12-01: Healing Wave
+-- and Chain Heal missing, Lesser Healing Wave there) and send no SPELLS_CHANGED once it's done. So
+-- the book is read again after login, and every few seconds while a chosen spell is missing.
+local LOGIN_REREADS = { 3, 10 }
+local BOOK_RETRIES, BOOK_RETRY_DELAY = 10, 3
+local bookTries = 0
+local rereadQueued = false
 local core = {} -- what Options.lua uses
 ns.core = core
 
@@ -615,6 +622,16 @@ local function rebuild()
   retries = 0
   refreshStats()
   refreshOptions()
+  if #shown < #char.spells and bookTries < BOOK_RETRIES and not rereadQueued then
+    -- A chosen spell isn't in the book: still loading, or not learned yet (a priest's Greater Heal),
+    -- so only a few tries.
+    bookTries = bookTries + 1
+    rereadQueued = true
+    C_Timer.After(BOOK_RETRY_DELAY, function()
+      rereadQueued = false
+      rebuild()
+    end)
+  end
 end
 
 local function afterCombat()
@@ -837,7 +854,7 @@ end
 local events = CreateFrame("Frame")
 
 -- Events past the basics are registered only when the client says they exist.
-local CORE_EVENTS = { SPELLS_CHANGED = true, PLAYER_REGEN_ENABLED = true, PLAYER_REGEN_DISABLED = true,
+local CORE_EVENTS = { SPELLS_CHANGED = true, PLAYER_ENTERING_WORLD = true, PLAYER_REGEN_ENABLED = true, PLAYER_REGEN_DISABLED = true,
   PLAYER_EQUIPMENT_CHANGED = true }
 
 local function register(event)
@@ -896,7 +913,10 @@ local function init()
   if ns.Options then
     ns.Options.Init(core)
   end
-  for _, e in ipairs({ "SPELLS_CHANGED", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_EQUIPMENT_CHANGED",
+  for _, delay in ipairs(LOGIN_REREADS) do
+    C_Timer.After(delay, rebuild)
+  end
+  for _, e in ipairs({ "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_EQUIPMENT_CHANGED",
     "PLAYER_DAMAGE_DONE_MODS", "TRAIT_CONFIG_UPDATED", "PLAYER_TALENT_UPDATE", "SPELL_DATA_LOAD_RESULT" }) do
     register(e)
   end
@@ -908,7 +928,7 @@ events:SetScript("OnEvent", function(_, event)
   if event == "PLAYER_LOGIN" then
     class = select(2, UnitClass("player"))
     init()
-  elseif event == "SPELLS_CHANGED" then
+  elseif event == "SPELLS_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
     rebuild()
   elseif event == "PLAYER_REGEN_ENABLED" then
     afterCombat()

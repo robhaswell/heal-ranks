@@ -1,5 +1,11 @@
 # HealRanks
 
+## 0.3.1
+
+- Fixed: after logging in or reloading, the stack could stay empty (and some heals were missing from the options)
+  because the spellbook wasn't fully loaded yet. HealRanks now reads it again a few seconds later, and keeps
+  trying for a while if a spell you chose is missing.
+
 ## 0.3.0
 
 - Any class: the stack shows a column for each spell you choose in the options. Healers start with their main
