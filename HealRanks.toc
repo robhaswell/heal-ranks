@@ -1,10 +1,11 @@
 ## Interface: 16001
 ## Title: HealRanks
-## Notes: A stack of your Healing Wave ranks beside the party frames: hover a rank and press a number key to put that rank on that hover key, in combat too. Shows each rank's average heal, healing per second and per mana.
+## Notes: Columns of your spell ranks beside the party frames: hover a rank and press a number key to put that rank on that key, in combat too. Shows each rank's average, per second and per mana. Any class; healers start with their heals.
 ## Author: goblin-mode
-## Version: 0.2.0
+## Version: 0.3.0
+## IconTexture: Interface\Icons\Spell_Nature_MagicImmunity
 ## SavedVariables: HealRanksDB
-## OptionalDeps: EllesmereUI
+## OptionalDeps: LibSharedMedia-3.0, SharedMedia
 
 Ranks.lua
 HealRanks.lua

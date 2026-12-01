@@ -1,49 +1,45 @@
--- HealRanks: a stack of the player's Healing Wave ranks beside the party frames. Hover a rank and
--- press a number key (1 to the number of keys set in the options, default 3) to put that rank on
--- that hover key, in combat too.
+-- HealRanks: columns of spell ranks (one per chosen spell) beside the party frames. Hover a rank
+-- and press a number key (1 to the number of keys set in the options, default 3) to put that
+-- rank on that key, in combat too. Any class; healers start with their main heals shown.
 --
 -- How it plugs in:
 -- * Hidden SecureActionButtons HealRanks1..N (type spell, unit mouseover), each casting one chosen
---   rank by spell ID. On Forever "/cast Healing Wave" always casts the top rank, so a lower rank
---   needs its spell ID (the path EllesmereUI's pinned ranks and Blizzard's rank flyout take).
--- * The player's hover keys run macros "/click HealRanks1" etc. (EllesmereUI click-cast, Macro
---   bindings; the options' "Make macros" makes them), so EllesmereUI still decides when a key is a
---   hover cast and HealRanks only decides which rank it casts.
+--   rank by spell ID. "/cast Spell" casts the top rank, so a lower rank needs its spell ID (the
+--   path click-cast addons' pinned ranks and Blizzard's rank flyout take).
+-- * The player's keys run macros "/click HealRanks1" etc., from an action bar (casting on the unit
+--   under the mouse) or as hover keys in a click-cast addon (EllesmereUI, Clique, ...). The options'
+--   "Make macros" makes them.
 -- * Picking: a rank button's secure OnEnter sets override bindings for the number keys 1..N that
 --   click it with a virtual button (HealRanksSlot1..N), its OnLeave / OnHide clears them, and its
 --   secure OnClick sets that cast button's "spell" attribute. Restricted snippets may do all of this
 --   in combat; insecure code only redraws text and badges (CallMethod "Picked"). Mouse clicks on a
 --   rank do nothing.
 -- Nothing here casts or clicks by itself: every cast and every pick is one key press.
--- Never call game APIs from a coroutine on this client (there are none here).
+-- Never call game APIs from a coroutine (there are none here).
 
 local _, ns = ...
 local R = ns.Ranks
 
-local BASE_SPELL = 331 -- Healing Wave rank 1; its name finds every rank in the spellbook
-local ROW_H = 18
-local BADGE_W = 17
--- Text columns after the key badges: width (sized for "R10", "1334", "1059/s", "12.34/m" in the
--- small font) and the gap before each. The row is as wide as the badges and columns.
-local COLUMNS = {
-  { key = "rankText", w = 24, gap = 4, justify = "LEFT" },
-  { key = "avgText", w = 36, gap = 0, justify = "RIGHT" },
-  { key = "hpsText", w = 46, gap = 8, justify = "RIGHT" },
-  { key = "hpmText", w = 46, gap = 8, justify = "RIGHT" },
-}
 local SLOT_COLOURS = {
   { 0.30, 0.85, 0.40 }, { 0.30, 0.60, 1.00 }, { 1.00, 0.60, 0.20 }, { 0.85, 0.40, 0.90 }, { 1.00, 0.85, 0.25 },
   { 0.30, 0.85, 0.85 }, { 1.00, 0.40, 0.40 }, { 0.70, 0.70, 0.70 }, { 0.60, 0.45, 0.30 },
 }
+local COLUMN_GAP = 4
 local PREFIX = "|cff4fc3f7HealRanks|r: "
 
-local db, char -- HealRanksDB, and this character's table in it (char.slots = the player's picks)
-local active = {} -- [slot] = the rank ID each cast button has: the pick, or a default while it isn't known
+local db, char -- HealRanksDB, and this character's table in it (slots = picks, spells = shown spells)
+local class -- UnitClass's file name
+local active = {} -- [slot] = the spell ID each cast button has: the pick, or a default while it isn't known
 local header -- the secure parent of the rank rows; its visibility follows a state driver
 local grip -- the drag bar shown while unlocked
 local casts = {} -- [slot] = HealRanks<slot>
-local rows = {} -- rank buttons, bottom (lowest rank) first
-local ranks = {} -- ascending: { id, rank, stats }
+local rows = {} -- rank buttons (a pool, reused across spells)
+local titles = {} -- spell name above each column (a pool)
+local book = { order = {}, byName = {} } -- every ranked spell the player knows (R.GroupSpells)
+local shown = {} -- the groups shown, in column order
+local known = {} -- [spellID] = true for every rank in the book
+local stats = {} -- [spellID] = R.Stats
+local isHeal = {} -- [spell name] = its text mentions healing
 local pending = {} -- work deferred until combat ends: rebuild, stats, stopMove
 local statsQueued = false
 local retries = 0
@@ -88,6 +84,10 @@ local function count()
   return db.count
 end
 
+local function geometry()
+  return R.Layout(db.count, db.fontSize)
+end
+
 -- The options page, if it is open, shows the settings and picks again (insecure UI only).
 local function refreshOptions()
   if ns.Options then
@@ -95,49 +95,84 @@ local function refreshOptions()
   end
 end
 
-local function rowWidth()
-  local w = 2 + count() * BADGE_W + 6
-  for _, c in ipairs(COLUMNS) do
-    w = w + c.gap + c.w
+-- --------------------------------------------------------------------------- fonts
+
+local function sharedMedia()
+  return LibStub and LibStub("LibSharedMedia-3.0", true)
+end
+
+local function samePath(p)
+  return type(p) == "string" and p:lower():gsub("/", "\\") or nil
+end
+
+-- Font names for the options: the game's, then LibSharedMedia's (if loaded), no font twice (LSM
+-- names the game's fonts differently: "Friz Quadrata TT"), so repeats are found by file.
+function core.Fonts()
+  local out, seen = {}, {}
+  for _, f in ipairs(R.FONTS) do
+    out[#out + 1], seen[f.name], seen[samePath(f.path)] = f.name, true, true
   end
-  return w
+  local lsm = sharedMedia()
+  if lsm and lsm.List then
+    for _, name in ipairs(lsm:List("font") or {}) do
+      local path = samePath(lsm.Fetch and lsm:Fetch("font", name, true))
+      if not seen[name] and not (path and seen[path]) then
+        out[#out + 1], seen[name] = name, true
+        if path then
+          seen[path] = true
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function fontPath(name)
+  for _, f in ipairs(R.FONTS) do
+    if f.name == name then
+      return f.path
+    end
+  end
+  local lsm = sharedMedia()
+  local path = lsm and lsm.Fetch and lsm:Fetch("font", name, true)
+  return path or R.FONTS[1].path
+end
+
+local function styleFont(fs)
+  fs:SetFont(fontPath(db.font), db.fontSize, "")
 end
 
 -- --------------------------------------------------------------------------- spells
 
--- Every known Healing Wave rank: { id, rank } in rank order.
-local function readRanks()
-  local out = {}
-  local book = C_SpellBook
-  if not (book and book.GetNumSpellBookSkillLines and book.GetSpellBookSkillLineInfo and book.GetSpellBookItemInfo) then
-    return out
-  end
-  local name = C_Spell and C_Spell.GetSpellName and plain(C_Spell.GetSpellName(BASE_SPELL))
-  if type(name) ~= "string" or name == "" then
-    return out
+-- Every ranked spell the player knows (all ranks, passives left out), grouped by name.
+local function readBook()
+  local entries = {}
+  local sb = C_SpellBook
+  if not (sb and sb.GetNumSpellBookSkillLines and sb.GetSpellBookSkillLineInfo and sb.GetSpellBookItemInfo) then
+    return R.GroupSpells(entries)
   end
   local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
   local spellKind = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Spell
   local seen = {}
-  for line = 1, (book.GetNumSpellBookSkillLines() or 0) do
-    local li = book.GetSpellBookSkillLineInfo(line)
+  for line = 1, (sb.GetNumSpellBookSkillLines() or 0) do
+    local li = sb.GetSpellBookSkillLineInfo(line)
     if type(li) == "table" and not li.offSpecID and li.itemIndexOffset and li.numSpellBookItems then
       for slot = li.itemIndexOffset + 1, li.itemIndexOffset + li.numSpellBookItems do
-        local info = book.GetSpellBookItemInfo(slot, bank)
+        local info = sb.GetSpellBookItemInfo(slot, bank)
         local id = type(info) == "table" and plain(info.spellID)
-        if type(id) == "number" and not seen[id] and plain(info.name) == name
+        if type(id) == "number" and not seen[id] and not info.isPassive
           and (spellKind == nil or info.itemType == nil or info.itemType == spellKind) then
           seen[id] = true
           local sub = plain(info.subName)
           if (type(sub) ~= "string" or sub == "") and C_Spell.GetSpellSubtext then
             sub = plain(C_Spell.GetSpellSubtext(id))
           end
-          out[#out + 1] = { id = id, rank = R.RankNumber(sub) }
+          entries[#entries + 1] = { id = id, name = plain(info.name), rank = R.RankNumber(sub) }
         end
       end
     end
   end
-  return R.SortRanks(out)
+  return R.GroupSpells(entries)
 end
 
 local function manaCost(id)
@@ -154,39 +189,68 @@ local function manaCost(id)
   return nil
 end
 
--- One rank's numbers from its live tooltip (healing power included; no crits or overheal), or
--- nil while the client hasn't loaded the text.
+local function description(id)
+  return C_Spell.GetSpellDescription and plain(C_Spell.GetSpellDescription(id))
+end
+
+-- One rank's numbers from its live text (spell power included; no crits or overheal). Nil, true
+-- while the client hasn't loaded the text; nil, false when the text has no amount.
 local function readStats(id)
-  local desc = C_Spell.GetSpellDescription and plain(C_Spell.GetSpellDescription(id))
-  local lo, hi = R.ParseHeal(desc)
+  local desc = description(id)
+  local unloaded = type(desc) ~= "string" or desc == ""
+  local lo, hi, over = R.ParseAmount(desc)
   if not lo then
-    if C_Spell.RequestLoadSpellData then
+    if unloaded and C_Spell.RequestLoadSpellData then
       C_Spell.RequestLoadSpellData(id)
     end
-    return nil
+    return nil, unloaded
   end
   local info = C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(id)
   local castMs = type(info) == "table" and plain(info.castTime) or nil
-  return R.Stats(lo, hi, castMs, manaCost(id))
+  return R.Stats(lo, hi, castMs, manaCost(id), over)
 end
 
--- --------------------------------------------------------------------------- drawing
+-- Which ranked spells heal, from their top rank's text. A text not loaded yet is requested and
+-- tried again later; returns true while any is missing.
+local function classifySpells()
+  local missing = false
+  for _, name in ipairs(book.order) do
+    if isHeal[name] == nil then
+      local ranks = book.byName[name].ranks
+      local id = ranks[#ranks].id
+      local desc = description(id)
+      if type(desc) == "string" and desc ~= "" then
+        isHeal[name] = R.IsHealText(desc)
+      else
+        missing = true
+        if C_Spell.RequestLoadSpellData then
+          C_Spell.RequestLoadSpellData(id)
+        end
+      end
+    end
+  end
+  return missing
+end
 
-local function rankLabel(id)
-  for _, r in ipairs(ranks) do
-    if r.id == id then
-      return "rank " .. (r.rank or "?")
+local function spellLabel(id)
+  for _, name in ipairs(book.order) do
+    for _, r in ipairs(book.byName[name].ranks) do
+      if r.id == id then
+        return name .. " " .. (r.rank or "?")
+      end
     end
   end
   return "?"
 end
+
+-- --------------------------------------------------------------------------- drawing
 
 -- Text and badges only: safe in combat.
 local function redraw()
   for _, row in ipairs(rows) do
     local r = row.rankData
     if r then
-      local s = r.stats
+      local s = stats[r.id]
       row.rankText:SetText(r.rank and ("R" .. r.rank) or "R?")
       row.avgText:SetText(s and R.Fmt(s.avg) or "?")
       row.hpsText:SetText(s and (s.hps and (R.Fmt(s.hps) .. "/s") or "?") or "")
@@ -208,16 +272,18 @@ local function showTooltip(row)
     return
   end
   GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-  GameTooltip:AddLine("Healing Wave" .. (r.rank and (" (Rank " .. r.rank .. ")") or ""))
-  local s = r.stats
+  GameTooltip:AddLine(r.spell .. (r.rank and (" (Rank " .. r.rank .. ")") or ""))
+  local s = stats[r.id]
   if s then
-    GameTooltip:AddLine(string.format("Heals %d to %d (average %s)", s.min, s.max, R.Fmt(s.avg)), 1, 1, 1)
+    local amount = s.min == s.max and R.Fmt(s.min)
+      or string.format("%d to %d (average %s)", s.min, s.max, R.Fmt(s.avg))
+    GameTooltip:AddLine(amount .. (s.over and (" over " .. s.over .. " sec") or ""), 1, 1, 1)
     GameTooltip:AddLine(string.format("%s s cast, %s mana", R.Fmt(s.cast, 1), R.Fmt(s.cost)), 1, 1, 1)
-    GameTooltip:AddLine(string.format("%s healing per second of casting, %s per mana", R.Fmt(s.hps),
+    GameTooltip:AddLine(string.format("%s per second of casting, %s per mana", R.Fmt(s.hps),
       s.hpm and R.Fmt(s.hpm, 2) or "?"), 1, 1, 1)
-    GameTooltip:AddLine("From the spell's tooltip: your healing power, no crits or overheal.", 0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine("From the spell's own text: your spell power, no crits or overheal.", 0.6, 0.6, 0.6, true)
   else
-    GameTooltip:AddLine("Numbers not read yet (they refresh out of combat).", 0.6, 0.6, 0.6, true)
+    GameTooltip:AddLine("No numbers (the spell's text has none, or it hasn't loaded).", 0.6, 0.6, 0.6, true)
   end
   local on = {}
   for slot = 1, count() do
@@ -283,7 +349,7 @@ end
 -- Cast buttons for keys 1..count (made once each, never removed).
 local function ensureCasts()
   for slot = #casts + 1, count() do
-    -- Same set-up as EllesmereUI's rank proxies: a 1 px invisible button the macro /clicks.
+    -- A 1 px invisible button the macro /clicks (the set-up EllesmereUI's own rank proxies use).
     local b = CreateFrame("Button", "HealRanks" .. slot, UIParent, "SecureActionButtonTemplate")
     b:SetSize(1, 1)
     b:SetAlpha(0)
@@ -302,7 +368,7 @@ end
 
 local function createHeader()
   header = CreateFrame("Frame", "HealRanksFrame", UIParent, "SecureHandlerStateTemplate")
-  header:SetSize(rowWidth(), ROW_H)
+  header:SetSize(100, 18)
   header:SetMovable(true)
   header:SetClampedToScreen(true)
   placeHeader()
@@ -315,9 +381,9 @@ local function createHeader()
   local bg = grip:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
   bg:SetColorTexture(0.2, 0.5, 0.8, 0.7)
-  local label = grip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  label:SetPoint("CENTER")
-  label:SetText("Drag, then lock in /healranks")
+  grip.label = grip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  grip.label:SetPoint("CENTER")
+  grip.label:SetText("Drag, then lock in /healranks")
   grip:SetScript("OnMouseDown", function()
     if not inCombat() then
       header:StartMoving()
@@ -344,18 +410,14 @@ local function createRow(i)
   row:SetAttribute("_onhide", CLEAR)
   row:SetAttribute("_onclick", ON_CLICK)
 
-  local bg = row:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  bg:SetColorTexture(0, 0, 0, 0.6)
+  row.bg = row:CreateTexture(nil, "BACKGROUND")
+  row.bg:SetAllPoints()
   local hl = row:CreateTexture(nil, "HIGHLIGHT")
   hl:SetAllPoints()
   hl:SetColorTexture(1, 1, 1, 0.12)
   row.badges = {}
-  for _, c in ipairs(COLUMNS) do
-    local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    fs:SetWidth(c.w)
-    fs:SetJustifyH(c.justify)
-    row[c.key] = fs
+  for _, key in ipairs({ "rankText", "avgText", "hpsText", "hpmText" }) do
+    row[key] = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   end
 
   -- Called from the secure OnClick through CallMethod, so in combat too: record and redraw only.
@@ -377,21 +439,23 @@ local function createRow(i)
   return row
 end
 
--- One row's badges (one per key, made as needed, extra ones hidden), columns, width and the key
--- attributes its snippets read. Out of combat.
-local function setupRow(row)
+-- One row's badges (one per key, made as needed, extra ones hidden), fonts, columns, size and the
+-- key attributes its snippets read. Out of combat.
+local function setupRow(row, g)
   local n = count()
   for slot = #row.badges + 1, n do
     local badge = {}
     badge.bg = row:CreateTexture(nil, "ARTWORK")
-    badge.bg:SetSize(BADGE_W - 2, ROW_H - 5)
-    badge.bg:SetPoint("LEFT", row, "LEFT", 2 + (slot - 1) * BADGE_W, 0)
     badge.label = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     badge.label:SetPoint("CENTER", badge.bg, "CENTER")
     badge.label:SetText(tostring(slot))
     row.badges[slot] = badge
   end
   for slot, badge in ipairs(row.badges) do
+    badge.bg:SetSize(g.badgeW - 2, g.rowH - 5)
+    badge.bg:ClearAllPoints()
+    badge.bg:SetPoint("LEFT", row, "LEFT", 2 + (slot - 1) * g.badgeW, 0)
+    styleFont(badge.label)
     if slot <= n then
       badge.bg:Show()
       badge.label:Show()
@@ -400,14 +464,16 @@ local function setupRow(row)
       badge.label:Hide()
     end
   end
-  local x = 2 + n * BADGE_W + 2
-  for _, c in ipairs(COLUMNS) do
-    x = x + c.gap
-    row[c.key]:ClearAllPoints()
-    row[c.key]:SetPoint("LEFT", row, "LEFT", x, 0)
-    x = x + c.w
+  for _, c in ipairs(g.columns) do
+    local fs = row[c.key]
+    styleFont(fs)
+    fs:SetWidth(c.w)
+    fs:SetJustifyH(c.justify)
+    fs:ClearAllPoints()
+    fs:SetPoint("LEFT", row, "LEFT", c.x, 0)
   end
-  row:SetSize(rowWidth(), ROW_H - 1)
+  row.bg:SetColorTexture(0, 0, 0, db.bgAlpha)
+  row:SetSize(g.width, g.rowH - 1)
   row:SetAttribute("hr-count", n)
   for slot = 1, n do
     row:SetFrameRef("hr-cast" .. slot, casts[slot])
@@ -421,7 +487,8 @@ end
 local function applySlots()
   -- Resolved into `active` only: a spellbook read that misses a rank (still loading) must not
   -- overwrite the saved pick, which comes back once the rank is seen again.
-  active = R.ResolveSlots(char.slots, ranks, count())
+  local primary = shown[1] and shown[1].ranks
+  active = R.ResolveSlots(char.slots, known, R.DefaultSlots(primary, count()), count())
   for slot, cast in ipairs(casts) do
     -- Keys above the count (lowered in the options) cast nothing rather than a stale rank.
     cast:SetAttribute("spell", slot <= count() and active[slot] or nil)
@@ -429,7 +496,7 @@ local function applySlots()
 end
 
 local function applyVisibility()
-  RegisterStateDriver(header, "visibility", R.VisibilityRule(db.show, db.locked, #ranks > 0))
+  RegisterStateDriver(header, "visibility", R.VisibilityRule(db.show, db.locked, #shown > 0))
   if db.locked then
     grip:Hide()
   else
@@ -437,22 +504,50 @@ local function applyVisibility()
   end
 end
 
--- Rows for the known ranks, lowest at the bottom.
+-- One column per shown spell, its name on top and its lowest rank at the bottom.
 local function layout()
-  for i, r in ipairs(ranks) do
-    local row = rows[i] or createRow(i)
-    row.rankData = r
-    row:SetAttribute("hr-spell", r.id)
-    setupRow(row)
-    row:ClearAllPoints()
-    row:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", 0, (i - 1) * ROW_H)
-    row:Show()
+  local g = geometry()
+  local tallest = 0
+  for _, group in ipairs(shown) do
+    tallest = math.max(tallest, #group.ranks)
   end
-  for i = #ranks + 1, #rows do
-    rows[i].rankData = nil
-    rows[i]:Hide()
+  local i = 0
+  for col, group in ipairs(shown) do
+    local x = (col - 1) * (g.width + COLUMN_GAP)
+    local title = titles[col]
+    if not title then
+      title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+      titles[col] = title
+    end
+    styleFont(title)
+    title:SetWidth(g.width)
+    title:SetJustifyH("LEFT")
+    title:ClearAllPoints()
+    title:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", x + 2, tallest * g.rowH + 2)
+    title:SetText(group.name)
+    title:Show()
+    for r, rank in ipairs(group.ranks) do
+      i = i + 1
+      local row = rows[i] or createRow(i)
+      rank.spell = group.name
+      row.rankData = rank
+      row:SetAttribute("hr-spell", rank.id)
+      setupRow(row, g)
+      row:ClearAllPoints()
+      row:SetPoint("BOTTOMLEFT", header, "BOTTOMLEFT", x, (r - 1) * g.rowH)
+      row:Show()
+    end
   end
-  header:SetSize(rowWidth(), math.max(1, #ranks) * ROW_H)
+  for j = #shown + 1, #titles do
+    titles[j]:Hide()
+  end
+  for j = i + 1, #rows do
+    rows[j].rankData = nil
+    rows[j]:Hide()
+  end
+  local cols = math.max(1, #shown)
+  header:SetSize(cols * g.width + (cols - 1) * COLUMN_GAP, (math.max(1, tallest) + 1) * g.rowH)
+  header:SetAlpha(db.alpha)
 end
 
 local scheduleStats
@@ -463,16 +558,19 @@ local function refreshStats()
     pending.stats = true
     return
   end
-  local missing = false
-  for _, r in ipairs(ranks) do
-    local s = readStats(r.id)
-    if s then
-      r.stats = s
-    else
-      missing = true
+  local missing = classifySpells()
+  for _, group in ipairs(shown) do
+    for _, r in ipairs(group.ranks) do
+      local s, unloaded = readStats(r.id)
+      if s then
+        stats[r.id] = s
+      elseif unloaded then
+        missing = true
+      end
     end
   end
   redraw()
+  refreshOptions()
   if missing and retries < 5 then
     retries = retries + 1
     scheduleStats(2)
@@ -487,19 +585,29 @@ function scheduleStats(delay)
   C_Timer.After(delay or 0.5, refreshStats)
 end
 
+-- The groups to show: the character's chosen spells that the book has, in the chosen order.
+local function pickShown()
+  shown = {}
+  for _, name in ipairs(char.spells) do
+    if book.byName[name] then
+      shown[#shown + 1] = book.byName[name]
+    end
+  end
+end
+
 local function rebuild()
   if inCombat() then
     pending.rebuild = true
     return
   end
-  local old = {}
-  for _, r in ipairs(ranks) do
-    old[r.id] = r.stats
+  book = readBook()
+  known = {}
+  for _, name in ipairs(book.order) do
+    for _, r in ipairs(book.byName[name].ranks) do
+      known[r.id] = true
+    end
   end
-  ranks = readRanks()
-  for _, r in ipairs(ranks) do
-    r.stats = old[r.id]
-  end
+  pickShown()
   ensureCasts()
   layout()
   applySlots()
@@ -538,7 +646,47 @@ local function outOfCombat()
 end
 
 function core.Settings()
-  return { count = db.count, show = db.show, locked = db.locked }
+  return { count = db.count, show = db.show, locked = db.locked, font = db.font, fontSize = db.fontSize,
+    alpha = db.alpha, bgAlpha = db.bgAlpha, listAll = db.listAll }
+end
+
+-- Whether the options list every ranked spell, not just heals (display only).
+function core.SetListAll(on)
+  db.listAll = on and true or false
+  return true
+end
+
+-- Every ranked spell the player knows, for the options: { name, ranks, shown, heal } in
+-- spellbook order.
+function core.Spells()
+  local on = {}
+  for _, name in ipairs(char.spells) do
+    on[name] = true
+  end
+  local out = {}
+  for _, name in ipairs(book.order) do
+    out[#out + 1] = { name = name, ranks = #book.byName[name].ranks, shown = on[name] or false,
+      heal = isHeal[name] or false }
+  end
+  return out
+end
+
+function core.SetSpellShown(name, on)
+  if not outOfCombat() then
+    return false
+  end
+  local list = {}
+  for _, n in ipairs(char.spells) do
+    if n ~= name then
+      list[#list + 1] = n
+    end
+  end
+  if on then
+    list[#list + 1] = name
+  end
+  char.spells = list
+  rebuild()
+  return true
 end
 
 function core.SetCount(n)
@@ -568,6 +716,46 @@ function core.SetLocked(locked)
   return true
 end
 
+function core.SetFont(name)
+  if not outOfCombat() then
+    return false
+  end
+  db.font = name
+  layout()
+  redraw()
+  return true
+end
+
+function core.SetFontSize(n)
+  if not outOfCombat() then
+    return false
+  end
+  db.fontSize = R.ClampFontSize(n)
+  layout()
+  redraw()
+  return true
+end
+
+function core.SetAlpha(a)
+  if not outOfCombat() then
+    return false
+  end
+  db.alpha = R.ClampAlpha(a, 0.1, R.DEFAULT_ALPHA)
+  header:SetAlpha(db.alpha)
+  return true
+end
+
+function core.SetBgAlpha(a)
+  if not outOfCombat() then
+    return false
+  end
+  db.bgAlpha = R.ClampAlpha(a, 0, R.DEFAULT_BG_ALPHA)
+  for _, row in ipairs(rows) do
+    row.bg:SetColorTexture(0, 0, 0, db.bgAlpha)
+  end
+  return true
+end
+
 function core.ResetPosition()
   if not outOfCombat() then
     return false
@@ -582,7 +770,7 @@ function core.MakeMacros()
     say("can't make macros in combat.")
     return false
   end
-  local icon = C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(BASE_SPELL) or 136052
+  local icon = 134400 -- a question mark: "/click" gives the game no spell to take an icon from
   local missing, wrong = {}, {}
   for slot = 1, count() do
     local name = "HealRanks" .. slot
@@ -610,19 +798,18 @@ function core.MakeMacros()
     say(name .. " exists but isn't just \"/click " .. name .. "\": edit it back, or delete it and make the macros again.")
   end
   if #wrong == 0 then
-    say("macros HealRanks" .. R.KeyRange(count()) .. " are ready: bind each in EllesmereUI's click-cast as the Macro"
-      .. " on the hover key with that number.")
+    say("macros HealRanks" .. R.KeyRange(count()) .. " are ready: the options' Setting up section says where to put them.")
   end
   return #wrong == 0
 end
 
--- "1 = rank 4, 2 = rank 5, 3 = rank 7"
+-- "1 = Healing Wave 4, 2 = Healing Wave 5, 3 = Healing Wave 7"
 function core.Status()
   local parts = {}
   for slot = 1, count() do
-    parts[slot] = slot .. " = " .. rankLabel(active[slot])
+    parts[slot] = slot .. " = " .. spellLabel(active[slot])
   end
-  return table.concat(parts, ", ") .. (#ranks == 0 and " (no Healing Wave ranks known)" or "")
+  return table.concat(parts, ", ") .. (#shown == 0 and " (no spells shown: tick some in the options)" or "")
 end
 
 -- --------------------------------------------------------------------------- slash command
@@ -660,6 +847,18 @@ local function register(event)
   end
 end
 
+-- The class's default spells by name (rank 1 IDs whose names this client knows).
+local function defaultSpells()
+  local out = {}
+  for _, id in ipairs(R.DEFAULT_SPELLS[class] or {}) do
+    local name = C_Spell.GetSpellName and plain(C_Spell.GetSpellName(id))
+    if type(name) == "string" and name ~= "" then
+      out[#out + 1] = name
+    end
+  end
+  return out
+end
+
 local function init()
   HealRanksDB = type(HealRanksDB) == "table" and HealRanksDB or {}
   db = HealRanksDB
@@ -669,15 +868,24 @@ local function init()
     db.locked = false -- unlocked until first placed
   end
   db.show = R.ShowMode(db.show) and db.show or R.DEFAULT_SHOW
+  db.fontSize = R.ClampFontSize(db.fontSize)
+  db.font = type(db.font) == "string" and db.font or R.DEFAULT_FONT
+  db.alpha = R.ClampAlpha(db.alpha, 0.1, R.DEFAULT_ALPHA)
+  db.bgAlpha = R.ClampAlpha(db.bgAlpha, 0, R.DEFAULT_BG_ALPHA)
+  db.listAll = db.listAll == true
   db.chars = type(db.chars) == "table" and db.chars or {}
   local key = charName()
   if key == "?" then
-    char = {} -- name not known yet: picks last this session only
+    char = {} -- name not known yet: settings last this session only
   else
     db.chars[key] = type(db.chars[key]) == "table" and db.chars[key] or {}
     char = db.chars[key]
   end
   char.slots = type(char.slots) == "table" and char.slots or {}
+  if type(char.spells) ~= "table" then
+    -- First use. 0.2 and earlier showed Healing Wave only, which is a shaman's default anyway.
+    char.spells = defaultSpells()
+  end
 
   SLASH_HEALRANKS1 = "/healranks"
   SLASH_HEALRANKS2 = "/hranks"
@@ -698,10 +906,8 @@ end
 events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnEvent", function(_, event)
   if event == "PLAYER_LOGIN" then
-    local _, class = UnitClass("player")
-    if class == "SHAMAN" then
-      init()
-    end
+    class = select(2, UnitClass("player"))
+    init()
   elseif event == "SPELLS_CHANGED" then
     rebuild()
   elseif event == "PLAYER_REGEN_ENABLED" then
@@ -719,4 +925,8 @@ events:SetScript("OnEvent", function(_, event)
 end)
 
 -- For the tests.
-ns.internal = { rows = rows, casts = casts, ranks = function() return ranks end, active = function() return active end }
+ns.internal = {
+  rows = rows, casts = casts, titles = titles,
+  active = function() return active end,
+  shown = function() return shown end,
+}

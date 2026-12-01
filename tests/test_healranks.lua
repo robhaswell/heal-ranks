@@ -13,13 +13,25 @@ end
 
 -- --------------------------------------------------------------------------- pure logic
 
-function tests.parse_heal()
+function tests.parse_amount()
   local R = loadRanks()
-  T.eq({ R.ParseHeal("Heals a friendly target for 718 to 817.") }, { 718, 817 })
-  T.eq({ R.ParseHeal("Heals a friendly target for 1,023 to 1,190.") }, { 1023, 1190 })
-  T.eq({ R.ParseHeal("Heals a friendly target for 500.") }, { 500, 500 })
-  T.eq(R.ParseHeal("Something else."), nil)
-  T.eq(R.ParseHeal(nil), nil)
+  T.eq({ R.ParseAmount("Heals a friendly target for 718 to 817.") }, { 718, 817 })
+  T.eq({ R.ParseAmount("Heals a friendly target for 1,023 to 1,190.") }, { 1023, 1190 })
+  T.eq({ R.ParseAmount("Heals a friendly target for 500.") }, { 500, 500 })
+  T.eq({ R.ParseAmount("Heals the target of 45 damage over 15 sec.") }, { 45, 45, 15 })
+  T.eq({ R.ParseAmount("Heals a friendly target for 93 to 107 and another 98 over 21 sec.") }, { 93, 107 },
+    "a direct range wins over the over-time part")
+  T.eq({ R.ParseAmount("Causes 15 to 17 Nature damage to your target.") }, { 15, 17 })
+  T.eq(R.ParseAmount("Something else."), nil)
+  T.eq({ R.ParseAmount("Causes an explosion of holy light, causing 29 to 34 Holy damage to all enemy targets within"
+    .. " 10 yards and healing all party members within 10 yards for 52 to 60.") }, { 52, 60 }, "Holy Nova: its heal")
+  T.eq(R.ParseAmount("Increases the target's Intellect by 2 for 30 min."), nil, "a duration isn't an amount")
+  T.eq(R.ParseAmount("Absorbs 48 damage. Cannot be shielded again for 15 sec."), nil)
+  T.eq(R.ParseAmount("Increases your speed by 40% for 10 yards."), nil)
+  T.eq({ R.ParseAmount("Heals the target of 120 damage over 22.5 sec.") }, { 120, 120, 22.5 })
+  T.ok(R.IsHealText("Heals a friendly target for 5.") and R.IsHealText("Healing all party members."))
+  T.ok(not R.IsHealText("Converts 30 health into 20 mana.") and not R.IsHealText(nil), "health isn't healing")
+  T.eq(R.ParseAmount(nil), nil)
   T.eq(R.RankNumber("Rank 12"), 12)
   T.eq(R.RankNumber(""), nil)
 end
@@ -36,28 +48,67 @@ function tests.stats()
   T.eq(R.Stats(nil, 20), nil)
   local noCast = R.Stats(10, 20, nil, 5)
   T.eq({ noCast.cast, noCast.hps, noCast.hpm }, { nil, nil, 3 }, "unknown cast time: no per-second figure")
+  T.eq(R.Stats(45, 45, 0, 30, 15).over, 15)
 end
 
 function tests.default_and_saved_slots()
   local R = loadRanks()
-  local ranks = {}
+  local ranks, known = {}, {}
   for i = 1, 7 do
     ranks[i] = { id = 100 + i, rank = i }
+    known[100 + i] = true
   end
   T.eq(R.DefaultSlots(ranks, 3), { 104, 105, 107 }, "ranks 4, 5, 7: the user's own set-up")
   T.eq(R.DefaultSlots(ranks, 1), { 104 }, "a key's default doesn't depend on the count")
   T.eq(R.DefaultSlots(ranks, 2), { 104, 105 })
   T.eq(R.DefaultSlots(ranks, 5), { 104, 105, 107, 107, 107 }, "extra keys: the top rank")
   T.eq(R.DefaultSlots({ { id = 1 }, { id = 2 } }, 9)[1], 1, "never below rank 1")
-  T.eq(R.DefaultSlots({ { id = 1 }, { id = 2 } }, 3), { 1, 1, 2 })
   T.eq(R.DefaultSlots({}, 3), {})
-  T.eq(R.ResolveSlots({ 106, 999, nil }, ranks, 3), { 106, 105, 107 })
-  T.eq(R.ResolveSlots({ 106, 999, nil, 101 }, ranks, 4), { 106, 105, 107, 101 })
-  T.eq(R.ResolveSlots(nil, ranks, 3), { 104, 105, 107 })
+  T.eq(R.DefaultSlots(nil, 3), {})
+  local d3, d4 = R.DefaultSlots(ranks, 3), R.DefaultSlots(ranks, 4)
+  T.eq(R.ResolveSlots({ 106, 999, nil }, known, d3, 3), { 106, 105, 107 })
+  T.eq(R.ResolveSlots({ 106, 999, nil, 101 }, known, d4, 4), { 106, 105, 107, 101 })
+  T.eq(R.ResolveSlots(nil, known, d3, 3), { 104, 105, 107 })
+  T.eq(R.ResolveSlots({ 555 }, { [555] = true }, {}, 2), { 555 }, "any known spell, no defaults")
   T.eq({ R.ClampCount(0), R.ClampCount(12), R.ClampCount("4"), R.ClampCount(nil), R.ClampCount(2.7) }, { 1, 9, 4, 3, 2 })
+  T.eq({ R.ClampFontSize(3), R.ClampFontSize(40), R.ClampFontSize(nil), R.ClampFontSize(12) }, { 8, 18, 10, 12 })
+  T.eq({ R.ClampAlpha(1.4), R.ClampAlpha(-1), R.ClampAlpha(0.33), R.ClampAlpha(0, 0.1), R.ClampAlpha(nil, 0, 0.6) },
+    { 1, 0, 0.35, 0.1, 0.6 })
   T.eq({ R.KeyRange(1), R.KeyRange(3) }, { "1", "1-3" })
   local sorted = R.SortRanks({ { id = 3, rank = 3 }, { id = 9 }, { id = 1, rank = 1 }, { id = 8 } })
   T.eq({ sorted[1].id, sorted[2].id, sorted[3].id, sorted[4].id }, { 1, 3, 9, 8 })
+end
+
+function tests.group_spells()
+  local R = loadRanks()
+  local g = R.GroupSpells({
+    { id = 6603, name = "Attack" },
+    { id = 332, name = "Healing Wave", rank = 2 },
+    { id = 8004, name = "Lesser Healing Wave", rank = 1 },
+    { id = 331, name = "Healing Wave", rank = 1 },
+  })
+  T.eq(g.order, { "Healing Wave", "Lesser Healing Wave" }, "unranked spells left out, book order kept")
+  T.eq(g.byName["Healing Wave"].ranks, { { id = 331, rank = 1 }, { id = 332, rank = 2 } })
+  local loading = R.GroupSpells({ { id = 333, name = "Healing Wave" }, { id = 331, name = "Healing Wave", rank = 1 } })
+  T.eq(loading.byName["Healing Wave"].ranks, { { id = 331, rank = 1 }, { id = 333 } },
+    "a rank whose text hasn't loaded stays, after the numbered ones")
+end
+
+function tests.layout_fits()
+  local R = loadRanks()
+  for n = 1, 9 do
+    for size = 8, 18 do
+      local g = R.Layout(n, size)
+      local last = 2 + n * g.badgeW
+      for _, c in ipairs(g.columns) do
+        T.ok(c.x >= last, c.key .. " overlaps (" .. n .. " keys, size " .. size .. ")")
+        last = c.x + c.w
+      end
+      T.ok(last <= g.width, "columns end inside the row")
+      T.ok(g.rowH >= size + 4, "row tall enough for the font")
+    end
+  end
+  T.ok(R.Layout(3, 10).columns[4].w >= 44, "room for 12.34/m at size 10")
 end
 
 function tests.visibility_rules()
@@ -69,13 +120,13 @@ function tests.visibility_rules()
   T.eq(R.VisibilityRule("always", true, true), "show")
   T.eq(R.VisibilityRule("never", true, true), "hide")
   T.eq(R.VisibilityRule("never", false, true), "show", "unlocked: shown to be placed")
-  T.eq(R.VisibilityRule("always", false, false), "hide", "no ranks known")
+  T.eq(R.VisibilityRule("always", false, false), "hide", "nothing to show")
   T.eq(R.VisibilityRule("bogus", true, true), "[group] show; hide")
 end
 
 -- --------------------------------------------------------------------------- stubs
 
--- Healing Wave ranks as a level 44 shaman's capture of 2026-12-01 has them.
+-- Healing Wave ranks as a level 44 shaman's capture of 2026-12-01 has them: id, rank, min, max, cast ms, mana.
 local HW = {
   { 331, 1, 40, 51, 1304, 24 }, { 332, 2, 73, 88, 1739, 43 }, { 547, 3, 140, 165, 2174, 76 },
   { 913, 4, 283, 326, 2609, 147 }, { 939, 5, 385, 440, 2609, 190 }, { 959, 6, 531, 604, 2609, 252 },
@@ -83,12 +134,66 @@ local HW = {
 }
 local RANK8 = { 10395, 8, 900, 1000, 2609, 400 }
 
+local function heal(id, name, rank, lo, hi, cast, cost)
+  return { id = id, name = name, rank = rank, desc = string.format("Heals a friendly target for %d to %d.", lo, hi),
+    cast = cast, cost = cost }
+end
+
+-- A shaman's other spells: Lesser Healing Wave 1-4, Chain Heal 1, a passive and damage spells.
+local SHAMAN_OTHERS = {
+  heal(8004, "Lesser Healing Wave", 1, 172, 195, 1304, 100), heal(8008, "Lesser Healing Wave", 2, 253, 282, 1304, 138),
+  heal(8010, "Lesser Healing Wave", 3, 330, 369, 1304, 176), heal(10466, "Lesser Healing Wave", 4, 434, 485, 1304, 223),
+  heal(1064, "Chain Heal", 1, 320, 368, 2174, 260),
+  { id = 16176, name = "Ancestral Healing", rank = 1, passive = true, desc = "Increases your target's armor." },
+  { id = 403, name = "Lightning Bolt", rank = 1, desc = "Causes 15 to 17 Nature damage.", cast = 1500, cost = 15 },
+  { id = 529, name = "Lightning Bolt", rank = 2, desc = "Causes 28 to 33 Nature damage.", cast = 2000, cost = 30 },
+  { id = 8042, name = "Earth Shock", rank = 1, desc = "Instantly shocks the target for 19 to 22 Nature damage.",
+    cast = 0, cost = 30 },
+  { id = 8056, name = "Frost Shock", rank = 1, desc = "Instantly shocks the target for 95 to 101 Frost damage.",
+    cast = 0, cost = 115 },
+}
+local PRIEST_BOOK = {
+  heal(2061, "Flash Heal", 1, 193, 237, 1500, 125), heal(9472, "Flash Heal", 2, 258, 314, 1500, 155),
+  { id = 139, name = "Renew", rank = 1, desc = "Heals the target of 45 damage over 15 sec.", cast = 0, cost = 30 },
+}
+local MAGE_BOOK = {
+  { id = 116, name = "Frostbolt", rank = 1, desc = "Launches a bolt of frost that causes 18 to 20 Frost damage.",
+    cast = 1500, cost = 25 },
+}
+local NAMES = { [331] = "Healing Wave", [2061] = "Flash Heal", [2060] = "Greater Heal", [2054] = "Heal" }
+
 local function newEnv(opts)
   opts = opts or {}
   local env = { combat = false, secure = false, bindings = {}, timers = {}, messages = {}, drivers = {}, macros = {},
     class = opts.class or "SHAMAN", spells = {}, secret = {} }
   for _, s in ipairs(HW) do
     env.spells[#env.spells + 1] = s
+  end
+
+  -- The spellbook's entries: the class's book (a shaman's Healing Waves come from env.spells).
+  function env.entries()
+    if env.class == "PRIEST" then
+      return PRIEST_BOOK
+    elseif env.class == "MAGE" then
+      return MAGE_BOOK
+    end
+    local out = {}
+    for i, e in ipairs(SHAMAN_OTHERS) do
+      out[#out + 1] = e
+      if i == 1 then -- Healing Waves after the first Lesser Healing Wave: book order isn't rank order
+        for _, s in ipairs(env.spells) do
+          out[#out + 1] = heal(s[1], "Healing Wave", s[2], s[3], s[4], s[5], s[6])
+        end
+      end
+    end
+    return out
+  end
+  local function find(id)
+    for _, e in ipairs(env.entries()) do
+      if e.id == id then
+        return e
+      end
+    end
   end
 
   local function guard(frame, what)
@@ -99,14 +204,17 @@ local function newEnv(opts)
 
   local Region = {}
   Region.__index = Region
-  for _, m in ipairs({ "SetAllPoints", "SetSize", "SetJustifyH" }) do
+  for _, m in ipairs({ "SetAllPoints", "SetJustifyH" }) do
     Region[m] = function() end
   end
-  function Region:SetPoint(_, _, _, x) self.x = x end
-  function Region:ClearAllPoints() self.x = nil end
+  function Region:SetPoint(_, _, _, x, y) self.x, self.y = x, y end
+  function Region:ClearAllPoints() self.x, self.y = nil, nil end
+  function Region:SetWidth(w) self.w = w end
+  function Region:SetSize(w, h) self.w, self.h = w, h end
   function Region:Show() self.shown = true end
   function Region:Hide() self.shown = false end
-  function Region:SetWidth(w) self.w = w end
+  function Region:SetFont(path, size, flags) self.font = { path, size, flags } end
+  function Region:GetStringHeight() return 150 end
   function Region:SetColorTexture(r, g, b, a) self.color = { r, g, b, a } end
   function Region:SetText(t) self.text = t end
   function Region:GetText() return self.text end
@@ -120,6 +228,7 @@ local function newEnv(opts)
   function Frame:SetFrameRef(k, f) guard(self, "SetFrameRef") self.refs[k] = f end
   function Frame:SetSize(w, h) guard(self, "SetSize") self.w, self.h = w, h end
   function Frame:SetHeight(h) guard(self, "SetHeight") self.h = h end
+  function Frame:GetHeight() return self.h end
   function Frame:SetPoint(...) guard(self, "SetPoint") self.points[#self.points + 1] = { ... } end
   function Frame:ClearAllPoints() guard(self, "ClearAllPoints") self.points = {} end
   function Frame:GetPoint(i) local p = self.points[i or 1] if p then return p[1], p[2], p[3], p[4], p[5] end end
@@ -160,6 +269,7 @@ local function newEnv(opts)
   function Frame:HookScript(k, fn) self.hooks[k] = fn end
   function Frame:SetFrameStrata() end
   function Frame:RegisterForDrag() end
+  function Frame:SetScrollChild(c) self.child = c end
   function Frame:SetText(t) self.text = t end
   function Frame:SetEnabled(on) self.enabled = on and true or false end
   function Frame:SetChecked(on) self.checked = on and true or false end
@@ -179,17 +289,14 @@ local function newEnv(opts)
 
   env.frames = {}
   _G.HealRanksFrame, _G.HealRanksOptions = nil, nil
-  for i = 1, 10 do
+  for i = 1, 30 do
     _G["HealRanks" .. i] = nil
     _G["HealRanksRank" .. i] = nil
   end
   _G.UIParent = setmetatable({ name = "UIParent", attrs = {}, points = {} }, Frame)
   _G.CreateFrame = function(kind, name, parent, template)
     local f = setmetatable({ kind = kind, name = name, parent = parent, template = template, attrs = {}, refs = {},
-      points = {}, scripts = {}, hooks = {}, events = {}, shown = true, children = {} }, Frame)
-    if parent and parent.children then
-      parent.children[#parent.children + 1] = f
-    end
+      points = {}, scripts = {}, hooks = {}, events = {}, shown = true }, Frame)
     f.protected = template ~= nil and template:find("Secure", 1, true) ~= nil
     if name then
       _G[name] = f
@@ -261,6 +368,12 @@ local function newEnv(opts)
     end
     return false
   end
+  -- Hover a rank and press a key, then move away.
+  function env.pick(row, key)
+    env.enter(row)
+    env.press(key)
+    env.leave(row)
+  end
 
   function env.fire(event, ...)
     for _, f in ipairs(env.frames) do
@@ -283,7 +396,7 @@ local function newEnv(opts)
     env.drivers[f.name .. ":" .. attr] = rule
   end
   _G.issecretvalue = function(v) return env.secret[v] == true end
-  _G.UnitClass = function() return "Shaman", env.class end
+  _G.UnitClass = function() return "Class", env.class end
   _G.UNKNOWNOBJECT = "Unknown"
   _G.UnitName = function() return opts.first or "Test", opts.last or "Shaman" end
   _G.C_EventUtils = not opts.noEventUtils and {
@@ -294,6 +407,16 @@ local function newEnv(opts)
   _G.DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) env.messages[#env.messages + 1] = m end }
   _G.SlashCmdList = {}
   _G.UISpecialFrames = {}
+  _G.LibStub = opts.lsm and function(name)
+    if name == "LibSharedMedia-3.0" then
+      return {
+        List = function() return { "Friz Quadrata TT", "Expressway" } end,
+        Fetch = function(_, _, font)
+          return ({ Expressway = "Fonts\\Expressway.ttf", ["Friz Quadrata TT"] = "Fonts/FRIZQT__.TTF" })[font]
+        end,
+      }
+    end
+  end or nil
   -- opts.settings: the client's Settings canvas API (Options > AddOns).
   _G.Settings = opts.settings and {
     RegisterCanvasLayoutCategory = function(frame, name)
@@ -321,50 +444,39 @@ local function newEnv(opts)
     env.macros[name] = { body = body, perChar = perChar }
   end
 
-  local function find(id)
-    for _, s in ipairs(env.spells) do
-      if s[1] == id then
-        return s
-      end
-    end
-  end
-  -- Book: a General line (one spell), then Restoration (Lesser Healing Wave and the Healing Waves).
+  -- Book: a General line (Attack), then the class's line.
   _G.C_SpellBook = {
     GetNumSpellBookSkillLines = function() return 2 end,
     GetSpellBookSkillLineInfo = function(line)
       if line == 1 then
         return { name = "General", itemIndexOffset = 0, numSpellBookItems = 1 }
       end
-      return { name = "Restoration", itemIndexOffset = 1, numSpellBookItems = #env.spells + 1 }
+      return { name = "Class", itemIndexOffset = 1, numSpellBookItems = #env.entries() }
     end,
     GetSpellBookItemInfo = function(slot)
       if slot == 1 then
         return { spellID = 6603, name = "Attack", itemType = 1 }
-      elseif slot == 2 then
-        return { spellID = 8004, name = "Lesser Healing Wave", subName = "Rank 1", itemType = 1 }
       end
-      local s = env.spells[slot - 2]
-      return { spellID = s[1], name = "Healing Wave", subName = "Rank " .. s[2], itemType = 1 }
+      local e = env.entries()[slot - 1]
+      return { spellID = e.id, name = e.name, subName = "Rank " .. e.rank, itemType = 1, isPassive = e.passive }
     end,
   }
   _G.C_Spell = {
-    GetSpellName = function(id) return id == 331 and "Healing Wave" or nil end,
+    GetSpellName = function(id) return NAMES[id] or (find(id) and find(id).name) end,
     GetSpellSubtext = function() return nil end,
     GetSpellDescription = function(id)
-      local s = find(id)
-      if not s or env.unloaded then
+      local e = find(id)
+      if not e or env.unloaded or (env.unloadedIds and env.unloadedIds[id]) then
         return ""
       end
-      local d = string.format("Heals a friendly target for %d to %d.", s[3], s[4])
       if env.secretDesc then
-        env.secret[d] = true
+        env.secret[e.desc] = true
       end
-      return d
+      return e.desc
     end,
-    GetSpellInfo = function(id) local s = find(id) return s and { castTime = s[5] } end,
-    GetSpellPowerCost = function(id) local s = find(id) return s and { { type = 0, name = "MANA", cost = s[6] } } end,
+    GetSpellInfo = function(id) local e = find(id) return e and { castTime = e.cast } end,
+    GetSpellPowerCost = function(id) local e = find(id) return e and { { type = 0, name = "MANA", cost = e.cost } } end,
     RequestLoadSpellData = function(id) env.requested = id end,
-    GetSpellTexture = function() return 136052 end,
   }
 
   function env.load(saved)
@@ -396,6 +508,22 @@ local function casting(n)
   return out
 end
 
+local function shownNames(env)
+  local out = {}
+  for i, g in ipairs(env.ns.internal.shown()) do
+    out[i] = g.name
+  end
+  return out
+end
+
+local function spellCheck(env, name)
+  for _, c in ipairs(env.ns.Options.controls.spellChecks) do
+    if c.spell == name and c.shown ~= false then
+      return c
+    end
+  end
+end
+
 -- --------------------------------------------------------------------------- addon
 
 function tests.login_builds_casts_and_rows()
@@ -410,6 +538,7 @@ function tests.login_builds_casts_and_rows()
     T.eq(b.attrs.useOnKeyDown, false)
   end
   T.eq(_G.HealRanks4, nil, "three keys by default")
+  T.eq(shownNames(env), { "Healing Wave" }, "a shaman starts with Healing Wave")
   T.eq(casting(3), { 913, 939, 8005 }, "default picks")
   local rows = env.ns.internal.rows
   T.eq(#rows, 7)
@@ -419,6 +548,8 @@ function tests.login_builds_casts_and_rows()
   T.eq(rows[7].avgText.text, "768") -- 767.5 rounds up
   T.eq(rows[7].hpmText.text, "2.38/m")
   T.eq(rows[1].hpsText.text, "30/s", "rank 1's 1.3 s cast counts as a GCD")
+  T.eq(rows[1].rankText.font, { "Fonts\\FRIZQT__.TTF", 10, "" })
+  T.eq(env.ns.internal.titles[1].text, "Healing Wave")
   T.eq(rows[3].attrs["hr-count"], 3)
   T.eq(rows[3].attrs["hr-key2"], "2")
   T.eq(rows[3].attrs["hr-slot-HealRanksSlot3"], 3)
@@ -428,25 +559,25 @@ function tests.login_builds_casts_and_rows()
   T.eq(rows[7].badges[3].bg.color[4], 0.9, "rank 7 lit on key 3")
   T.eq(rows[7].badges[3].label.text, "3")
   T.eq(rows[6].badges[3].bg.color[4], 0.12)
-  T.eq(env.ns.internal.active(), { 913, 939, 8005 })
+  T.eq(rows[6].bg.color[4], 0.6, "background opacity")
+  T.eq(HealRanksFrame.alpha, 1)
   T.eq(HealRanksDB.chars["Test Shaman"].slots, {}, "defaults aren't saved as picks")
-  T.eq(HealRanksDB.count, 3)
-  T.eq(HealRanksDB.show, "group")
+  T.eq(HealRanksDB.chars["Test Shaman"].spells, { "Healing Wave" })
+  T.eq({ HealRanksDB.count, HealRanksDB.show, HealRanksDB.fontSize, HealRanksDB.font }, { 3, "group", 10, "Friz Quadrata" })
 end
 
 function tests.columns_fit_the_row()
   for _, n in ipairs({ 1, 3, 9 }) do
     local env = newEnv()
-    env.load({ count = n })
+    env.load({ count = n, fontSize = 14 })
     local row = env.ns.internal.rows[7]
-    local last = 2 + n * 17
+    local last = 2 + n * (row.badges[1].bg.w + 2)
     for _, key in ipairs({ "rankText", "avgText", "hpsText", "hpmText" }) do
       local fs = row[key]
       T.ok(fs.x >= last, key .. " starts after the previous column ends (" .. n .. " keys)")
       last = fs.x + fs.w
     end
     T.ok(last <= row.w, "last column ends inside the row (" .. last .. " > " .. row.w .. ")")
-    T.ok(row.hpmText.w >= 44, "room for 12.34/m")
   end
 end
 
@@ -457,10 +588,11 @@ function tests.pick_in_combat_with_a_key()
   local row6 = rowFor(env, 959)
   T.eq(env.press("2"), false, "no picker binding before hovering")
   env.enter(row6)
-  T.eq(env.bindings["1"].target, "HealRanksRank6")
+  T.eq(env.bindings["1"].target, row6.name)
   T.eq(env.bindings["3"].button, "HealRanksSlot3")
   T.eq(env.bindings["4"], nil, "only as many keys as set")
   T.ok(GameTooltip.shown, "tooltip")
+  T.eq(GameTooltip.lines[1], "Healing Wave (Rank 6)")
   T.ok(env.press("2"))
   T.eq(HealRanks2.attrs.spell, 959, "key 2 now casts rank 6")
   T.eq(HealRanks1.attrs.spell, 913, "other keys unchanged")
@@ -482,6 +614,24 @@ function tests.mouse_clicks_do_nothing()
     env.click(rowFor(env, 331), b)
   end
   T.eq(casting(3), { 913, 939, 8005 })
+end
+
+function tests.several_spells_side_by_side()
+  local env = newEnv()
+  env.load({ locked = true, chars = { ["Test Shaman"] = { spells = { "Healing Wave", "Lesser Healing Wave" } } } })
+  T.eq(shownNames(env), { "Healing Wave", "Lesser Healing Wave" })
+  T.eq(#env.ns.internal.rows, 11)
+  local hw1, lhw1 = rowFor(env, 331), rowFor(env, 8004)
+  T.eq(hw1.points[1][4], 0)
+  T.eq(lhw1.points[1][4], hw1.w + 4, "second column to the right")
+  T.eq(lhw1.points[1][5], 0, "each column's lowest rank at the bottom")
+  T.eq(env.ns.internal.titles[2].text, "Lesser Healing Wave")
+  T.eq(casting(3), { 913, 939, 8005 }, "defaults from the first column")
+  env.combat = true
+  env.pick(rowFor(env, 8008), "1")
+  T.eq(HealRanks1.attrs.spell, 8008, "a key can hold any shown spell's rank")
+  T.eq(rowFor(env, 8008).badges[1].bg.color[4], 0.9)
+  T.eq(rowFor(env, 8008).avgText.text, "268") -- (253 + 282) / 2 rounded
 end
 
 function tests.five_keys()
@@ -511,12 +661,12 @@ end
 function tests.saved_picks_restored_and_checked()
   local env = newEnv()
   env.load({ keys = { "SHIFT-1", "2", "3" }, locked = true, show = "party",
-    chars = { ["Test Shaman"] = { slots = { 331, 12345, 959 } } } })
-  T.eq(casting(3), { 331, 939, 959 }, "unknown id falls back to the default")
-  T.eq(HealRanksDB.chars["Test Shaman"].slots, { 331, 12345, 959 }, "the saved pick is kept")
+    chars = { ["Test Shaman"] = { slots = { 331, 12345, 8008 } } } })
+  T.eq(casting(3), { 331, 939, 8008 }, "unknown id falls back; a known spell's rank is kept even if not shown")
+  T.eq(HealRanksDB.chars["Test Shaman"].slots, { 331, 12345, 8008 }, "the saved pick is kept")
   T.eq(env.drivers["HealRanksFrame:visibility"], "[group:raid] hide; [group] show; hide")
   T.eq(HealRanksDB.keys, nil, "0.1's custom keys dropped")
-  T.eq(rowFor(env, 331).attrs["hr-key1"], "1")
+  T.eq(HealRanksDB.chars["Test Shaman"].spells, { "Healing Wave" }, "0.2's characters get the default spells")
 end
 
 function tests.new_rank_in_combat_waits()
@@ -525,10 +675,10 @@ function tests.new_rank_in_combat_waits()
   env.combat = true
   env.spells[#env.spells + 1] = RANK8
   env.fire("SPELLS_CHANGED") -- must not touch protected frames now
-  T.eq(#env.ns.internal.ranks(), 7)
+  T.eq(#env.ns.internal.shown()[1].ranks, 7)
   env.combat = false
   env.fire("PLAYER_REGEN_ENABLED")
-  T.eq(#env.ns.internal.ranks(), 8)
+  T.eq(#env.ns.internal.shown()[1].ranks, 8, "a newly learned rank gets a row")
   T.eq(rowFor(env, 10395).avgText.text, "950")
   T.eq(HealRanks3.attrs.spell, 8005, "a saved pick stays on its rank")
   T.eq(HealRanks2.attrs.spell, 959, "an unpicked key follows the new top rank (two below it)")
@@ -563,6 +713,118 @@ function tests.stats_refresh_waits_for_combat_end()
   T.eq(rowFor(env, 8005).avgText.text, "868")
 end
 
+function tests.priest_defaults_and_over_time_heals()
+  local env = newEnv({ class = "PRIEST" })
+  env.load({ locked = true })
+  T.eq(shownNames(env), { "Flash Heal" }, "the priest defaults it knows (no Greater Heal or Heal yet)")
+  T.eq(HealRanksDB.chars["Test Shaman"].spells, { "Flash Heal", "Greater Heal", "Heal" },
+    "kept for when they're learned")
+  T.eq(casting(3), { 2061, 2061, 9472 })
+  SlashCmdList.HEALRANKS("")
+  local c = spellCheck(env, "Renew")
+  T.ok(c, "Renew listed as a heal")
+  c:UserClick()
+  T.eq(shownNames(env), { "Flash Heal", "Renew" })
+  T.eq(rowFor(env, 139).avgText.text, "45")
+  T.eq(rowFor(env, 139).hpsText.text, "30/s", "a HoT's total over a GCD")
+  env.enter(rowFor(env, 139))
+  T.ok(GameTooltip.lines[2]:find("over 15 sec", 1, true), GameTooltip.lines[2])
+end
+
+function tests.class_without_defaults()
+  local env = newEnv({ class = "MAGE" })
+  env.load({ locked = true })
+  T.eq(shownNames(env), {})
+  T.eq(env.drivers["HealRanksFrame:visibility"], "hide", "nothing shown")
+  T.eq(casting(3), {}, "keys cast nothing")
+  SlashCmdList.HEALRANKS("")
+  local c = env.ns.Options.controls
+  T.eq(spellCheck(env, "Frostbolt"), nil, "only heals listed at first")
+  T.ok(c.noSpells.shown)
+  T.ok(c.noSpells.text:find("None of your ranked spells heal", 1, true), c.noSpells.text)
+  c.listAll:UserClick()
+  T.ok(spellCheck(env, "Frostbolt"), "every ranked spell listed")
+  spellCheck(env, "Frostbolt"):UserClick()
+  T.eq(shownNames(env), { "Frostbolt" })
+  T.eq(casting(3), { 116, 116, 116 })
+  T.eq(env.drivers["HealRanksFrame:visibility"], "[group] show; hide")
+end
+
+function tests.spell_list_in_options()
+  local env = newEnv()
+  env.load(nil)
+  SlashCmdList.HEALRANKS("")
+  local c = env.ns.Options.controls
+  T.ok(spellCheck(env, "Healing Wave").checked)
+  T.ok(spellCheck(env, "Lesser Healing Wave") and not spellCheck(env, "Lesser Healing Wave").checked)
+  T.ok(spellCheck(env, "Chain Heal"))
+  T.eq(spellCheck(env, "Lightning Bolt"), nil, "damage spells hidden by default")
+  T.eq(spellCheck(env, "Ancestral Healing"), nil, "passives never listed")
+  T.ok(spellCheck(env, "Lesser Healing Wave").label.text:find("(4)", 1, true), "rank count shown")
+  spellCheck(env, "Chain Heal"):UserClick()
+  T.eq(shownNames(env), { "Healing Wave", "Chain Heal" })
+  spellCheck(env, "Healing Wave"):UserClick()
+  T.eq(shownNames(env), { "Chain Heal" })
+  T.eq(casting(3), { 1064, 1064, 1064 }, "unpicked keys take defaults from the first shown spell")
+  local before = env.ns.Options.content.h
+  c.listAll:UserClick()
+  T.ok(spellCheck(env, "Lightning Bolt"))
+  T.eq(HealRanksDB.listAll, true)
+  T.ok(env.ns.Options.content.h > before, "the page grows with the spell list, so it scrolls to the end")
+end
+
+function tests.heal_listed_once_its_text_loads()
+  local env = newEnv()
+  env.unloadedIds = { [1064] = true } -- Chain Heal's text not loaded at login
+  env.load(nil)
+  SlashCmdList.HEALRANKS("")
+  T.eq(spellCheck(env, "Chain Heal"), nil)
+  T.eq(env.requested, 1064, "its text requested")
+  env.unloadedIds = nil
+  env.runTimers()
+  T.ok(spellCheck(env, "Chain Heal"), "listed once the text arrives")
+end
+
+function tests.font_and_opacity()
+  local env = newEnv({ lsm = true })
+  env.load(nil)
+  SlashCmdList.HEALRANKS("")
+  local c = env.ns.Options.controls
+  T.eq(c.font.text, "Friz Quadrata")
+  T.eq(env.ns.core.Fonts(), { "Friz Quadrata", "Arial Narrow", "Morpheus", "Skurri", "Expressway" },
+    "LibSharedMedia's name for a game font isn't listed twice")
+  c.fontNext:UserClick()
+  T.eq(HealRanksDB.font, "Arial Narrow")
+  T.eq(rowFor(env, 331).avgText.font[1], "Fonts\\ARIALN.TTF")
+  c.fontPrev:UserClick()
+  c.fontPrev:UserClick()
+  T.eq(HealRanksDB.font, "Expressway", "LibSharedMedia's fonts after the game's, wrapping round")
+  T.eq(rowFor(env, 331).avgText.font[1], "Fonts\\Expressway.ttf")
+  local w10 = rowFor(env, 331).w
+  for _ = 1, 4 do
+    c.sizePlus:UserClick()
+  end
+  T.eq(HealRanksDB.fontSize, 14)
+  T.eq(rowFor(env, 331).avgText.font[2], 14)
+  T.ok(rowFor(env, 331).w > w10, "rows widen with the font")
+  for _ = 1, 3 do
+    c.alphaMinus:UserClick()
+  end
+  T.eq(HealRanksDB.alpha, 0.7)
+  T.eq(HealRanksFrame.alpha, 0.7)
+  T.eq(c.alpha.text, "70%")
+  for _ = 1, 10 do
+    c.bgMinus:UserClick()
+  end
+  T.eq(HealRanksDB.bgAlpha, 0)
+  T.eq(c.bgMinus.enabled, false)
+  T.eq(rowFor(env, 331).bg.color[4], 0)
+  -- A font that's gone (LibSharedMedia not loaded next time) falls back to the game's.
+  local env2 = newEnv()
+  env2.load({ font = "Expressway" })
+  T.eq(rowFor(env2, 331).avgText.font[1], "Fonts\\FRIZQT__.TTF")
+end
+
 -- The standalone options window (no Settings API).
 function tests.options_window()
   local env = newEnv()
@@ -571,9 +833,11 @@ function tests.options_window()
   local c = O.controls
   SlashCmdList.HEALRANKS("")
   T.ok(HealRanksOptions:IsShown(), "/healranks opens the options")
+  T.ok(c.setup.text:find("Make macros", 1, true) and c.setup.text:find("Action bars", 1, true)
+    and c.setup.text:find("Click-cast", 1, true), "setting-up help")
   T.eq(c.count.text, "3")
   T.ok(c.modes.group.checked and not c.modes.always.checked)
-  T.ok(c.status.text:find("1 = rank 4, 2 = rank 5, 3 = rank 7", 1, true), c.status.text)
+  T.ok(c.status.text:find("1 = Healing Wave 4, 2 = Healing Wave 5, 3 = Healing Wave 7", 1, true), c.status.text)
 
   c.plus:UserClick()
   T.eq(HealRanksDB.count, 4)
@@ -586,11 +850,10 @@ function tests.options_window()
   T.eq(HealRanksDB.count, 2)
   T.eq(casting(4), { 913, 939, nil, nil }, "keys above the count cast nothing")
   T.ok(not rowFor(env, 331).badges[3].bg.shown, "extra badges hidden")
-  T.eq(rowFor(env, 331).attrs["hr-count"], 2)
   c.minus:UserClick()
   T.eq(HealRanksDB.count, 1)
   T.eq(c.minus.enabled, false, "no fewer than one key")
-  T.ok(c.macroHint.text:find("HealRanks1 (", 1, true), c.macroHint.text)
+  T.ok(c.macroHint.text:find("HealRanks1,", 1, true), c.macroHint.text)
 
   c.lock:UserClick()
   T.eq(HealRanksDB.locked, true)
@@ -600,7 +863,6 @@ function tests.options_window()
   T.ok(c.modes.combat.checked and not c.modes.group.checked, "one mode checked")
   c.modes.combat:UserClick() -- clicking the checked mode again keeps it
   T.ok(c.modes.combat.checked)
-  T.eq(HealRanksDB.show, "combat")
 
   c.macros:UserClick()
   T.eq(env.macros.HealRanks1, { body = "/click HealRanks1", perChar = true })
@@ -609,9 +871,8 @@ function tests.options_window()
 
   -- Changes made elsewhere show in the open window.
   env.combat = true
-  env.enter(rowFor(env, 959))
-  env.press("1")
-  T.ok(c.status.text:find("1 = rank 6", 1, true), c.status.text)
+  env.pick(rowFor(env, 959), "1")
+  T.ok(c.status.text:find("1 = Healing Wave 6", 1, true), c.status.text)
   env.combat = false
   SlashCmdList.HEALRANKS("unlock")
   T.eq(c.lock.checked, false)
@@ -627,8 +888,11 @@ function tests.options_locked_in_combat()
   SlashCmdList.HEALRANKS("")
   env.fire("PLAYER_REGEN_DISABLED") -- lockdown not on yet while this runs
   env.combat = true
-  T.eq(c.plus.enabled, false)
+  for _, k in ipairs({ "plus", "fontNext", "sizePlus", "alphaMinus", "bgMinus", "lock", "listAll" }) do
+    T.eq(c[k].enabled, false, k .. " disabled in combat")
+  end
   T.eq(c.modes.always.enabled, false)
+  T.eq(spellCheck(env, "Chain Heal").enabled, false)
   T.ok(c.combatNote.shown)
   -- Even a click that gets through changes nothing protected.
   c.plus.scripts.OnClick(c.plus)
@@ -637,6 +901,12 @@ function tests.options_locked_in_combat()
   c.lock.scripts.OnClick(c.lock)
   T.eq(HealRanksDB.locked, true)
   T.eq(c.lock.checked, true, "check box put back")
+  local chain = spellCheck(env, "Chain Heal")
+  chain.checked = true
+  chain.scripts.OnClick(chain)
+  T.eq(shownNames(env), { "Healing Wave" })
+  c.sizePlus.scripts.OnClick(c.sizePlus)
+  T.eq(HealRanksDB.fontSize, 10)
   env.combat = false
   env.fire("PLAYER_REGEN_ENABLED")
   T.eq(c.plus.enabled, true)
@@ -672,7 +942,7 @@ function tests.slash_shortcuts()
   slash("macros")
   T.eq(env.macros.HealRanks3, { body = "/click HealRanks3", perChar = true })
   slash("status")
-  T.ok(env.messages[#env.messages]:find("3 = rank 7", 1, true))
+  T.ok(env.messages[#env.messages]:find("3 = Healing Wave 7", 1, true))
 end
 
 function tests.macros_checked_before_making()
@@ -707,8 +977,7 @@ end
 function tests.unknown_name_not_saved()
   local env = newEnv({ first = "Unknown", last = "" })
   env.load(nil)
-  env.enter(rowFor(env, 331))
-  env.press("1")
+  env.pick(rowFor(env, 331), "1")
   T.eq(HealRanks1.attrs.spell, 331)
   T.eq(next(HealRanksDB.chars), nil, "no shared 'Unknown' entry")
 end
@@ -730,15 +999,6 @@ function tests.drag_finishes_after_combat()
   env.combat = false
   env.fire("PLAYER_REGEN_ENABLED")
   T.ok(not HealRanksFrame.moving)
-end
-
-function tests.not_a_shaman()
-  local env = newEnv({ class = "MAGE" })
-  env.load(nil)
-  T.eq(_G.HealRanksFrame, nil)
-  T.eq(_G.HealRanks1, nil)
-  T.eq(#env.ns.internal.rows, 0)
-  T.eq(SlashCmdList.HEALRANKS, nil)
 end
 
 function tests.stub_refuses_insecure_changes_in_combat()

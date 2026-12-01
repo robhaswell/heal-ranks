@@ -3,10 +3,19 @@ local _, ns = ...
 local R = {}
 ns.Ranks = R
 
--- Hover keys: key k is the number key k and casts through the button HealRanks<k>.
+-- Keys: key k is the number key k and casts through the button HealRanks<k>.
 R.MAX_SLOTS = 9
 R.DEFAULT_COUNT = 3
 R.GCD = 1.5 -- a cast shorter than the global cooldown still costs a full GCD
+
+-- Spells shown on first use, by class: rank 1 spell IDs (their names find every rank in the
+-- spellbook). Other classes start with none and pick theirs in the options.
+R.DEFAULT_SPELLS = {
+  SHAMAN = { 331 }, -- Healing Wave
+  PRIEST = { 2061, 2060, 2054 }, -- Flash Heal, Greater Heal, Heal
+  PALADIN = { 635, 19750 }, -- Holy Light, Flash of Light
+  DRUID = { 5185, 8936 }, -- Healing Touch, Regrowth
+}
 
 -- When the stack shows (a state driver rule each), in the options' order. Unlocked, it always shows.
 R.SHOW_MODES = {
@@ -18,6 +27,18 @@ R.SHOW_MODES = {
   { key = "never", label = "Never (keys keep casting your picks)", rule = "hide" },
 }
 R.DEFAULT_SHOW = "group"
+
+-- The game's own fonts; LibSharedMedia's are added at run time when it is loaded.
+R.FONTS = {
+  { name = "Friz Quadrata", path = "Fonts\\FRIZQT__.TTF" },
+  { name = "Arial Narrow", path = "Fonts\\ARIALN.TTF" },
+  { name = "Morpheus", path = "Fonts\\MORPHEUS.TTF" },
+  { name = "Skurri", path = "Fonts\\SKURRI.TTF" },
+}
+R.DEFAULT_FONT = "Friz Quadrata"
+R.FONT_SIZES = { min = 8, max = 18, default = 10 }
+R.DEFAULT_ALPHA = 1
+R.DEFAULT_BG_ALPHA = 0.6
 
 function R.ShowMode(key)
   for _, m in ipairs(R.SHOW_MODES) do
@@ -40,13 +61,27 @@ function R.VisibilityRule(show, locked, hasRanks)
   return m.rule
 end
 
--- A key count from saved data or the options: a whole number from 1 to MAX_SLOTS.
-function R.ClampCount(n)
+local function clamp(n, lo, hi, default)
   n = tonumber(n)
   if not n then
-    return R.DEFAULT_COUNT
+    return default
   end
-  return math.max(1, math.min(R.MAX_SLOTS, math.floor(n)))
+  return math.max(lo, math.min(hi, n))
+end
+
+-- A key count from saved data or the options: a whole number from 1 to MAX_SLOTS.
+function R.ClampCount(n)
+  return math.floor(clamp(n, 1, R.MAX_SLOTS, R.DEFAULT_COUNT))
+end
+
+function R.ClampFontSize(n)
+  return math.floor(clamp(n, R.FONT_SIZES.min, R.FONT_SIZES.max, R.FONT_SIZES.default))
+end
+
+-- An opacity from 0 (or `lo`) to 1, in steps of 0.05.
+function R.ClampAlpha(a, lo, default)
+  a = clamp(a, lo or 0, 1, default)
+  return math.floor(a * 20 + 0.5) / 20
 end
 
 -- The virtual mouse button a picker key binding sends to a rank button.
@@ -61,21 +96,56 @@ local function number(s)
   return tonumber((s:gsub(",", "")))
 end
 
--- "Heals a friendly target for 718 to 817." -> 718, 817 (thousands separators dropped).
--- A single amount ("for 718.") gives it twice. Nil when the text has no amount.
-function R.ParseHeal(desc)
+-- Words after "for N" that make N a duration, distance or percentage, not an amount.
+local NOT_AMOUNTS = { sec = true, secs = true, seconds = true, min = true, mins = true, minutes = true, hour = true,
+  hours = true, hr = true, yd = true, yds = true, yard = true, yards = true }
+
+-- The amount a spell's text gives: min, max and, for an over-time effect, its seconds.
+-- "Heals a friendly target for 718 to 817." -> 718, 817
+-- "...causing 29 to 34 Holy damage ... healing all party members ... for 52 to 60." -> 52, 60
+-- "Causes 15 to 17 Nature damage." -> 15, 17
+-- "Heals the target of 290 damage over 15 sec." -> 290, 290, 15
+-- "Heals a friendly target for 500." -> 500, 500
+-- A range after "for" wins (Holy Nova: its heal, not its damage), then any range, then an
+-- over-time total (a direct range wins over it: Regrowth's direct heal), then "for N" when N isn't a
+-- duration or distance ("for 30 min" is not an amount). Thousands separators are dropped. Nil when
+-- the text has no amount.
+function R.ParseAmount(desc)
   if type(desc) ~= "string" then
     return nil
   end
-  local a, b = desc:match("(%d[%d,]*) to (%d[%d,]*)")
+  local a, b = desc:match("for (%d[%d,]*) to (%d[%d,]*)")
+  if not a then
+    a, b = desc:match("(%d[%d,]*) to (%d[%d,]*)")
+  end
   if a then
     return number(a), number(b)
   end
-  a = desc:match("for (%d[%d,]*)")
-  if a then
-    return number(a), number(a)
+  local total, secs = desc:match("(%d[%d,]*)%D-over (%d+%.?%d*) sec")
+  if total then
+    return number(total), number(total), tonumber(secs)
+  end
+  for n, pct, word in desc:gmatch("for (%d[%d,]*)(%%?)%s*(%a*)") do
+    if pct == "" and not NOT_AMOUNTS[word:lower()] then
+      return number(n), number(n)
+    end
   end
   return nil
+end
+
+local HEAL_WORDS = { heal = true, heals = true, healed = true, healing = true }
+
+-- Whether a spell's text talks about healing ("health" doesn't count).
+function R.IsHealText(desc)
+  if type(desc) ~= "string" then
+    return false
+  end
+  for word in desc:lower():gmatch("%a+") do
+    if HEAL_WORDS[word] then
+      return true
+    end
+  end
+  return false
 end
 
 -- "Rank 3" -> 3; nil without a number.
@@ -86,14 +156,15 @@ function R.RankNumber(subName)
   return tonumber(subName:match("(%d+)"))
 end
 
--- Average heal, healing per second of casting (at least a GCD) and per mana, from the tooltip's
--- range, the cast time in ms and the mana cost. Nil without a range.
-function R.Stats(minHeal, maxHeal, castMs, cost)
-  if type(minHeal) ~= "number" or type(maxHeal) ~= "number" then
+-- Average amount, amount per second of casting (at least a GCD) and per mana, from the text's
+-- range, the cast time in ms and the mana cost. `over`: an over-time effect's seconds (the
+-- average is its total). Nil without a range.
+function R.Stats(minAmount, maxAmount, castMs, cost, over)
+  if type(minAmount) ~= "number" or type(maxAmount) ~= "number" then
     return nil
   end
-  local avg = (minHeal + maxHeal) / 2
-  local s = { min = minHeal, max = maxHeal, avg = avg, cost = cost }
+  local avg = (minAmount + maxAmount) / 2
+  local s = { min = minAmount, max = maxAmount, avg = avg, cost = cost, over = over }
   if type(castMs) == "number" then -- unknown cast time: no per-second figure rather than a wrong one
     s.cast = castMs / 1000
     s.hps = avg / math.max(s.cast, R.GCD)
@@ -123,14 +194,40 @@ function R.SortRanks(list)
   return list
 end
 
+-- Spellbook entries ({ id, name, rank }) grouped into ranked spells: names with at least one rank
+-- number ("Rank 1"), each with all its entries in rank order (one whose rank text hasn't loaded
+-- comes after the numbered ones, rank nil), the spells in spellbook order. Returns
+-- { order = { name, ... }, byName = { [name] = { name, ranks = { { id, rank }, ... } } } }.
+function R.GroupSpells(entries)
+  local all, order, ranked = {}, {}, {}
+  for _, e in ipairs(entries) do
+    if e.name then
+      if not all[e.name] then
+        all[e.name] = {}
+        order[#order + 1] = e.name
+      end
+      table.insert(all[e.name], { id = e.id, rank = e.rank })
+      ranked[e.name] = ranked[e.name] or e.rank ~= nil
+    end
+  end
+  local out = { order = {}, byName = {} }
+  for _, name in ipairs(order) do
+    if ranked[name] then
+      out.order[#out.order + 1] = name
+      out.byName[name] = { name = name, ranks = R.SortRanks(all[name]) }
+    end
+  end
+  return out
+end
+
 -- How far below the top rank each key's first-use pick is: key 1 three below (a cheap heal), key
 -- 2 two below (the usual tank heal), key 3 and any further key the top rank. A key's default
 -- doesn't depend on the key count, so changing the count never moves a key the player didn't pick.
 local DEFAULT_BELOW_TOP = { 3, 2 }
 
--- First-use picks for keys 1..count over ranks in ascending order; never below rank 1.
+-- First-use picks for keys 1..count over one spell's ranks in ascending order; never below rank 1.
 function R.DefaultSlots(ranks, count)
-  local n = #ranks
+  local n = #(ranks or {})
   count = R.ClampCount(count)
   if n == 0 then
     return {}
@@ -142,15 +239,10 @@ function R.DefaultSlots(ranks, count)
   return out
 end
 
--- The saved picks for keys 1..count, each kept while it is still a known rank, else that key's
--- default.
-function R.ResolveSlots(saved, ranks, count)
+-- The saved picks for keys 1..count, each kept while the player still knows that spell ID
+-- (`known`: a set), else that key's default from `defaults`.
+function R.ResolveSlots(saved, known, defaults, count)
   count = R.ClampCount(count)
-  local known = {}
-  for _, r in ipairs(ranks) do
-    known[r.id] = true
-  end
-  local defaults = R.DefaultSlots(ranks, count)
   local out = {}
   for slot = 1, count do
     local id = type(saved) == "table" and saved[slot]
@@ -163,6 +255,34 @@ end
 function R.KeyRange(count)
   count = R.ClampCount(count)
   return count == 1 and "1" or ("1-" .. count)
+end
+
+-- Text columns after the key badges at font size 10: width and the gap before each (sized for
+-- "R10", "1334", "1059/s", "12.34/m"). Everything scales with the font size.
+local COLUMNS = {
+  { key = "rankText", w = 24, gap = 4, justify = "LEFT" },
+  { key = "avgText", w = 36, gap = 0, justify = "RIGHT" },
+  { key = "hpsText", w = 46, gap = 8, justify = "RIGHT" },
+  { key = "hpmText", w = 46, gap = 8, justify = "RIGHT" },
+}
+
+-- One spell column's geometry for `count` keys at `fontSize`: row height, badge width, the text
+-- columns' x and width, and the column's width.
+function R.Layout(count, fontSize)
+  count = R.ClampCount(count)
+  local scale = R.ClampFontSize(fontSize) / 10
+  local function px(n)
+    return math.ceil(n * scale)
+  end
+  local out = { rowH = math.max(14, px(18)), badgeW = px(17), columns = {} }
+  local x = 2 + count * out.badgeW + 2
+  for i, c in ipairs(COLUMNS) do
+    x = x + px(c.gap)
+    out.columns[i] = { key = c.key, x = x, w = px(c.w), justify = c.justify }
+    x = x + px(c.w)
+  end
+  out.width = x + 6
+  return out
 end
 
 -- Whole numbers with no decimals, small ones with `decimals`.
