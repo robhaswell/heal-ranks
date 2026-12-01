@@ -1,0 +1,10 @@
+package-as: HealRanks
+
+# The release notes users see on CurseForge (instead of the git log).
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+ignore:
+  - tests
+  - CLAUDE.md
