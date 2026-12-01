@@ -2,8 +2,6 @@
 
 ## 0.3.0
 
-First public release.
-
 - Any class: the stack shows a column for each spell you choose in the options. Healers start with their main
   heals; any ranked spell can be shown ("Also list spells that don't heal").
 - Over-time heals (Renew, Rejuvenation) show their total.

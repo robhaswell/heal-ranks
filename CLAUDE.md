@@ -46,6 +46,9 @@ existing users see defaults off; bug fixes excepted.
 
 ## Releasing (CurseForge)
 
+**Parked (user decision, 2026-12-01):** no CurseForge project or release until HealRanks has had a lot of testing
+in game. Don't push version tags (a pushed `v*` tag uploads) or set up the CurseForge project until the user says so.
+
 `.github/workflows/release.yml` runs the tests, then the BigWigs packager: a pushed tag `vX.Y.Z` packages the addon
 (`.pkgmeta` leaves out `tests/` and this file) and uploads it to CurseForge (WoW Forever, from
 `## Interface: 16001`) and a GitHub release. Running the workflow by hand is a dry run. To release: bump
