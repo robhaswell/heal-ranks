@@ -86,9 +86,11 @@ local function newEnv(opts)
 
   local Region = {}
   Region.__index = Region
-  for _, m in ipairs({ "SetAllPoints", "SetSize", "SetPoint", "SetWidth", "SetJustifyH" }) do
+  for _, m in ipairs({ "SetAllPoints", "SetSize", "SetJustifyH" }) do
     Region[m] = function() end
   end
+  function Region:SetPoint(_, _, _, x) self.x = x end
+  function Region:SetWidth(w) self.w = w end
   function Region:SetColorTexture(r, g, b, a) self.color = { r, g, b, a } end
   function Region:SetText(t) self.text = t end
   function Region:GetText() return self.text end
@@ -360,6 +362,20 @@ function tests.login_builds_casts_and_rows()
   T.eq(rows[6].badges[3].bg.color[4], 0.12)
   T.eq(env.ns.internal.active(), { 913, 939, 8005 })
   T.eq(HealRanksDB.chars["Test Shaman"].slots, {}, "defaults aren't saved as picks")
+end
+
+function tests.columns_fit_the_row()
+  local env = newEnv()
+  env.load(nil)
+  local row = env.ns.internal.rows[7]
+  local last = 0
+  for _, key in ipairs({ "rankText", "avgText", "hpsText", "hpmText" }) do
+    local fs = row[key]
+    T.ok(fs.x >= last, key .. " starts after the previous column ends")
+    last = fs.x + fs.w
+  end
+  T.ok(last <= row.w, "last column ends inside the row (" .. last .. " > " .. row.w .. ")")
+  T.ok(row.hpmText.w >= 44, "room for 12.34/m")
 end
 
 function tests.pick_in_combat_with_a_key()

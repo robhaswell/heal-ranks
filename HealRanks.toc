@@ -2,7 +2,7 @@
 ## Title: HealRanks
 ## Notes: A stack of your Healing Wave ranks beside the party frames: hover a rank and press a hover-cast key to put that rank on that key, in combat too. Shows each rank's average heal, healing per second and per mana.
 ## Author: goblin-mode
-## Version: 0.1.0
+## Version: 0.1.1
 ## SavedVariables: HealRanksDB
 ## OptionalDeps: EllesmereUI
 

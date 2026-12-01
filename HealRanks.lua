@@ -20,8 +20,21 @@ local _, ns = ...
 local R = ns.Ranks
 
 local BASE_SPELL = 331 -- Healing Wave rank 1; its name finds every rank in the spellbook
-local ROW_W, ROW_H = 200, 18
+local ROW_H = 18
 local BADGE_W = 17
+-- Text columns after the key badges: width (sized for "R10", "1334", "1059/s", "12.34/m" in the
+-- small font) and the gap before each. The row is as wide as they are.
+local COLUMNS = {
+  { key = "rankText", w = 24, gap = 4, justify = "LEFT" },
+  { key = "avgText", w = 36, gap = 0, justify = "RIGHT" },
+  { key = "hpsText", w = 46, gap = 8, justify = "RIGHT" },
+  { key = "hpmText", w = 46, gap = 8, justify = "RIGHT" },
+}
+local COLUMNS_X = 2 + R.SLOTS * BADGE_W
+local ROW_W = COLUMNS_X + 6
+for _, c in ipairs(COLUMNS) do
+  ROW_W = ROW_W + c.gap + c.w
+end
 local SLOT_COLOURS = { { 0.30, 0.85, 0.40 }, { 0.30, 0.60, 1.00 }, { 1.00, 0.60, 0.20 } }
 local PREFIX = "|cff4fc3f7HealRanks|r: "
 
@@ -281,7 +294,7 @@ local function createHeader()
   bg:SetColorTexture(0.2, 0.5, 0.8, 0.7)
   local label = grip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   label:SetPoint("CENTER")
-  label:SetText("Healing Wave: drag, then /healranks lock")
+  label:SetText("Drag, then /healranks lock")
   grip:SetScript("OnMouseDown", function()
     if not inCombat() then
       header:StartMoving()
@@ -340,11 +353,12 @@ local function createRow(i)
     badge.label:SetPoint("CENTER", badge.bg, "CENTER")
     row.badges[slot] = badge
   end
-  local x = 4 + R.SLOTS * BADGE_W
-  row.rankText = text(row, x, 26, "LEFT")
-  row.avgText = text(row, x + 26, 38, "RIGHT")
-  row.hpsText = text(row, x + 66, 46, "RIGHT")
-  row.hpmText = text(row, x + 114, 30, "RIGHT")
+  local x = COLUMNS_X
+  for _, c in ipairs(COLUMNS) do
+    x = x + c.gap
+    row[c.key] = text(row, x, c.w, c.justify)
+    x = x + c.w
+  end
 
   -- Called from the secure OnClick through CallMethod, so in combat too: record and redraw only.
   function row:Picked(slot)
