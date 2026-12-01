@@ -3,11 +3,51 @@ local _, ns = ...
 local R = {}
 ns.Ranks = R
 
-R.SLOTS = 3 -- hover-cast keys, and the cast buttons HealRanks1..3 behind them
+-- Hover keys: key k is the number key k and casts through the button HealRanks<k>.
+R.MAX_SLOTS = 9
+R.DEFAULT_COUNT = 3
 R.GCD = 1.5 -- a cast shorter than the global cooldown still costs a full GCD
-R.DEFAULT_KEYS = { "1", "2", "3" }
--- Mouse buttons that also pick a slot on a rank button, besides the hover keys.
-R.CLICK_SLOTS = { LeftButton = 1, RightButton = 2, MiddleButton = 3 }
+
+-- When the stack shows (a state driver rule each), in the options' order. Unlocked, it always shows.
+R.SHOW_MODES = {
+  { key = "always", label = "Always", rule = "show" },
+  { key = "group", label = "In a party or raid", rule = "[group] show; hide" },
+  { key = "party", label = "In a party, not in a raid", rule = "[group:raid] hide; [group] show; hide" },
+  { key = "groupcombat", label = "In a party or raid, only in combat", rule = "[group,combat] show; hide" },
+  { key = "combat", label = "In combat", rule = "[combat] show; hide" },
+  { key = "never", label = "Never (keys keep casting your picks)", rule = "hide" },
+}
+R.DEFAULT_SHOW = "group"
+
+function R.ShowMode(key)
+  for _, m in ipairs(R.SHOW_MODES) do
+    if m.key == key then
+      return m
+    end
+  end
+  return nil
+end
+
+-- The visibility rule for the stack.
+function R.VisibilityRule(show, locked, hasRanks)
+  if not hasRanks then
+    return "hide"
+  end
+  if not locked then
+    return "show" -- being placed
+  end
+  local m = R.ShowMode(show) or R.ShowMode(R.DEFAULT_SHOW)
+  return m.rule
+end
+
+-- A key count from saved data or the options: a whole number from 1 to MAX_SLOTS.
+function R.ClampCount(n)
+  n = tonumber(n)
+  if not n then
+    return R.DEFAULT_COUNT
+  end
+  return math.max(1, math.min(R.MAX_SLOTS, math.floor(n)))
+end
 
 -- The virtual mouse button a picker key binding sends to a rank button.
 function R.SlotButton(slot)
@@ -83,73 +123,46 @@ function R.SortRanks(list)
   return list
 end
 
--- First-use picks for ranks in ascending order: key 1 three below the top (a cheap heal), key 2
--- two below (the usual tank heal), key 3 the top rank.
-function R.DefaultSlots(ranks)
+-- How far below the top rank each key's first-use pick is: key 1 three below (a cheap heal), key
+-- 2 two below (the usual tank heal), key 3 and any further key the top rank. A key's default
+-- doesn't depend on the key count, so changing the count never moves a key the player didn't pick.
+local DEFAULT_BELOW_TOP = { 3, 2 }
+
+-- First-use picks for keys 1..count over ranks in ascending order; never below rank 1.
+function R.DefaultSlots(ranks, count)
   local n = #ranks
+  count = R.ClampCount(count)
   if n == 0 then
     return {}
   end
-  local picks = { n - 3, n - 2, n }
   local out = {}
-  for slot = 1, R.SLOTS do
-    out[slot] = ranks[math.max(1, picks[slot] or n)].id
+  for slot = 1, count do
+    out[slot] = ranks[math.max(1, n - (DEFAULT_BELOW_TOP[slot] or 0))].id
   end
   return out
 end
 
--- The saved picks, each kept while it is still a known rank, else that slot's default.
-function R.ResolveSlots(saved, ranks)
+-- The saved picks for keys 1..count, each kept while it is still a known rank, else that key's
+-- default.
+function R.ResolveSlots(saved, ranks, count)
+  count = R.ClampCount(count)
   local known = {}
   for _, r in ipairs(ranks) do
     known[r.id] = true
   end
-  local defaults = R.DefaultSlots(ranks)
+  local defaults = R.DefaultSlots(ranks, count)
   local out = {}
-  for slot = 1, R.SLOTS do
+  for slot = 1, count do
     local id = type(saved) == "table" and saved[slot]
     out[slot] = (id and known[id]) and id or defaults[slot]
   end
   return out
 end
 
-local MODIFIERS = { SHIFT = "s", CTRL = "c", ALT = "a", META = "m" }
-
--- A binding key the picker can use: modifiers from MODIFIERS, then one key name ("SHIFT-1", "F").
-function R.ValidKey(key)
-  if type(key) ~= "string" or key == "" then
-    return false
-  end
-  local rest = key
-  while true do
-    local mod, tail = rest:match("^(%u+)%-(.+)$")
-    if not (mod and MODIFIERS[mod]) then
-      break
-    end
-    rest = tail
-  end
-  return rest ~= "" and not rest:find("-", 1, true) and not MODIFIERS[rest]
-end
-
--- A short label for a binding key: "SHIFT-1" -> "s1", "CTRL-ALT-F" -> "caF".
-function R.KeyLabel(key)
-  if type(key) ~= "string" or key == "" then
-    return "?"
-  end
-  local prefix = ""
-  local rest = key
-  while true do
-    local mod, tail = rest:match("^(%u+)%-(.+)$")
-    if not mod then
-      break
-    end
-    local short = MODIFIERS[mod]
-    if not short then
-      break
-    end
-    prefix, rest = prefix .. short, tail
-  end
-  return prefix .. rest
+-- "1" for one key, "1-3" for three.
+function R.KeyRange(count)
+  count = R.ClampCount(count)
+  return count == 1 and "1" or ("1-" .. count)
 end
 
 -- Whole numbers with no decimals, small ones with `decimals`.
