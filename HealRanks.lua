@@ -45,11 +45,13 @@ local statsQueued = false
 local retries = 0
 -- At login the client can hand out a spellbook that is still filling in (2026-12-01: Healing Wave
 -- and Chain Heal missing, Lesser Healing Wave there) and send no SPELLS_CHANGED once it's done. So
--- the book is read again after login, and every few seconds while a chosen spell is missing.
-local LOGIN_REREADS = { 3, 10 }
-local BOOK_RETRIES, BOOK_RETRY_DELAY = 10, 3
-local bookTries = 0
-local rereadQueued = false
+-- after each login, zone-in or spell change the book is read again every few seconds until two reads
+-- in a row agree and every chosen spell is there, at most BOOK_RETRIES times per burst (a chosen
+-- spell may simply not be learned yet: a priest's Greater Heal). One later read catches a book that
+-- held still for a moment while loading.
+local BOOK_RETRIES, BOOK_RETRY_DELAY, LATE_REREAD = 10, 3, 20
+local settle = { tries = 0, queued = false, size = nil }
+local defaultSpells -- below
 local core = {} -- what Options.lua uses
 ns.core = core
 
@@ -150,8 +152,10 @@ core.FontPath = fontPath
 -- (SetFont returns false: a missing or broken font, often one another addon registered), and draws
 -- its text again: a font file the client hasn't loaded yet can leave the text blank until then.
 -- Font strings aren't protected, so this is safe in combat.
+-- Returns false when it had to fall back to the default font.
 function core.StyleFont(fs, name, size)
-  if fs:SetFont(fontPath(name), size, "") == false then
+  local usable = fs:SetFont(fontPath(name), size, "") ~= false
+  if not usable then
     fs:SetFont(R.FONTS[1].path, size, "")
   end
   local text = fs.GetText and fs:GetText()
@@ -159,29 +163,59 @@ function core.StyleFont(fs, name, size)
     fs:SetText("")
     fs:SetText(text)
   end
+  return usable
+end
+
+-- Font objects for menu entries: the game's menu refuses SetFont on its entries' text but allows
+-- SetFontObject (found by the Spoken addon on this client). One per font and size.
+local faces, faceCount = {}, 0
+function core.FontObject(name, size)
+  local key = name .. "\0" .. size
+  if not faces[key] then
+    faceCount = faceCount + 1
+    local face = CreateFont("HealRanksFace" .. faceCount)
+    if face:SetFont(fontPath(name), size, "") == false then
+      face:SetFont(R.FONTS[1].path, size, "")
+    end
+    faces[key] = face
+  end
+  return faces[key]
 end
 
 local function styleFont(fs)
   core.StyleFont(fs, db.font, db.fontSize)
 end
 
--- Every font the options offer, drawn once off screen so the client has loaded the files before one
--- is picked (a font's first use can draw nothing). LibSharedMedia's list can grow as addons load, so
--- this runs again when the options open; each font is loaded once.
+-- Every font the options offer, drawn once so the client has loaded the files before one is picked
+-- (a font's first use can draw nothing). On screen but all but invisible (a region off screen or at
+-- alpha 0 may not be drawn at all), with letters and digits, and hidden again after a few seconds.
+-- LibSharedMedia's list can grow as addons load, so this runs again when the options open; each font
+-- is drawn once.
+local PRELOAD_TEXT = "Healing Wave R0123456789 /s /m ?"
 local preloader, preloaded = nil, {}
 function core.PreloadFonts()
   if not preloader then
     preloader = CreateFrame("Frame", nil, UIParent)
     preloader:SetSize(1, 1)
-    preloader:SetPoint("BOTTOMLEFT", UIParent, "TOPLEFT", -100, 100) -- off screen
+    preloader:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+    preloader:SetAlpha(0.01)
   end
+  local added = false
   for _, name in ipairs(core.Fonts()) do
     if not preloaded[name] then
       local fs = preloader:CreateFontString(nil, "OVERLAY")
+      fs:SetPoint("BOTTOMLEFT", preloader, "BOTTOMLEFT", 0, 0)
+      fs:SetText(PRELOAD_TEXT)
       core.StyleFont(fs, name, 12)
-      fs:SetText("R0123456789/sm?")
       preloaded[name] = fs
+      added = true
     end
+  end
+  if added then
+    preloader:Show()
+    C_Timer.After(5, function()
+      preloader:Hide()
+    end)
   end
 end
 
@@ -645,10 +679,17 @@ local function rebuild()
   end
   book = readBook()
   known = {}
+  local size = 0
   for _, name in ipairs(book.order) do
     for _, r in ipairs(book.byName[name].ranks) do
       known[r.id] = true
+      size = size + 1
     end
+  end
+  if char.spellsDefault then
+    -- Still the class's default list (never edited): a default whose name the client didn't know
+    -- at the first login is added once it does.
+    char.spells = defaultSpells()
   end
   pickShown()
   ensureCasts()
@@ -658,16 +699,22 @@ local function rebuild()
   retries = 0
   refreshStats()
   refreshOptions()
-  if #shown < #char.spells and bookTries < BOOK_RETRIES and not rereadQueued then
-    -- A chosen spell isn't in the book: still loading, or not learned yet (a priest's Greater Heal),
-    -- so only a few tries.
-    bookTries = bookTries + 1
-    rereadQueued = true
+  local settled = size == settle.size and #shown == #char.spells
+  settle.size = size
+  if not settled and settle.tries < BOOK_RETRIES and not settle.queued then
+    settle.tries = settle.tries + 1
+    settle.queued = true
     C_Timer.After(BOOK_RETRY_DELAY, function()
-      rereadQueued = false
+      settle.queued = false
       rebuild()
     end)
   end
+end
+
+-- A login, zone-in or spell change: read the book now and keep reading it until it settles.
+local function rereadBook()
+  settle.tries = 0
+  rebuild()
 end
 
 local function afterCombat()
@@ -738,6 +785,7 @@ function core.SetSpellShown(name, on)
     list[#list + 1] = name
   end
   char.spells = list
+  char.spellsDefault = nil
   rebuild()
   return true
 end
@@ -784,6 +832,7 @@ local function restyle()
     styleFont(title)
   end
   redraw()
+  refreshOptions()
 end
 
 function core.SetFont(name)
@@ -920,7 +969,7 @@ local function register(event)
 end
 
 -- The class's default spells by name (rank 1 IDs whose names this client knows).
-local function defaultSpells()
+function defaultSpells()
   local out = {}
   for _, id in ipairs(R.DEFAULT_SPELLS[class] or {}) do
     local name = C_Spell.GetSpellName and plain(C_Spell.GetSpellName(id))
@@ -957,6 +1006,7 @@ local function init()
   if type(char.spells) ~= "table" then
     -- First use. 0.2 and earlier showed Healing Wave only, which is a shaman's default anyway.
     char.spells = defaultSpells()
+    char.spellsDefault = true -- topped up as the client learns names; ends once the list is edited
   end
 
   SLASH_HEALRANKS1 = "/healranks"
@@ -969,9 +1019,7 @@ local function init()
   if ns.Options then
     ns.Options.Init(core)
   end
-  for _, delay in ipairs(LOGIN_REREADS) do
-    C_Timer.After(delay, rebuild)
-  end
+  C_Timer.After(LATE_REREAD, rereadBook)
   for _, e in ipairs({ "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_EQUIPMENT_CHANGED",
     "PLAYER_DAMAGE_DONE_MODS", "TRAIT_CONFIG_UPDATED", "PLAYER_TALENT_UPDATE", "SPELL_DATA_LOAD_RESULT" }) do
     register(e)
@@ -985,7 +1033,7 @@ events:SetScript("OnEvent", function(_, event)
     class = select(2, UnitClass("player"))
     init()
   elseif event == "SPELLS_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
-    rebuild()
+    rereadBook()
   elseif event == "PLAYER_REGEN_ENABLED" then
     afterCombat()
     if ns.Options then

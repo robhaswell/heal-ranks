@@ -1,5 +1,14 @@
 # HealRanks
 
+## 0.3.3
+
+- Fixed: the font list could close or jump while you scrolled it.
+- Fixed: fonts in the font list could carry over into other menus, and wide ones could be cut off.
+- The options' sample row says when a font can't be loaded.
+- After a login, loading screen or new spell, the spellbook is read until it stops changing, so spells and
+  ranks the game hands over late still appear.
+- A healer's default spells that the game didn't name in time at the first login are added later.
+
 ## 0.3.2
 
 - The font is chosen from a dropdown, each font shown in itself, with a sample row in your font and size.

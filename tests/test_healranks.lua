@@ -223,6 +223,11 @@ local function newEnv(opts)
   end
   function Region:GetStringHeight() return 150 end
   function Region:SetColorTexture(r, g, b, a) self.color = { r, g, b, a } end
+  function Region:SetFontObject(obj)
+    self.fontObject = obj
+    self.font = obj.font
+  end
+  function Region:GetFontObject() return self.fontObject end
   function Region:SetText(t)
     self.text = t
     self.textSets = (self.textSets or 0) + 1
@@ -306,6 +311,7 @@ local function newEnv(opts)
     _G["HealRanks" .. i] = nil
     _G["HealRanksRank" .. i] = nil
   end
+  _G.CreateFont = function(name) return setmetatable({ name = name }, Region) end
   _G.UIParent = setmetatable({ name = "UIParent", attrs = {}, points = {} }, Frame)
   _G.CreateFrame = function(kind, name, parent, template)
     local f = setmetatable({ kind = kind, name = name, parent = parent, template = template, attrs = {}, refs = {},
@@ -430,19 +436,29 @@ local function newEnv(opts)
     local entries = {}
     local root = { SetScrollMode = function() end }
     function root:CreateRadio(text, isSelected, setSelected)
-      local e = { text = text, inits = {} }
+      local e = { text = text, inits = {}, resets = {} }
       function e:AddInitializer(fn) self.inits[#self.inits + 1] = fn end
+      function e:AddResetter(fn) self.resets[#self.resets + 1] = fn end
       e.selected, e.pick = isSelected, setSelected
       entries[#entries + 1] = e
       return e
     end
     menu.menuGen(menu, root)
+    -- Each entry on a pooled button whose text starts in the menu's own font object, which the
+    -- entry's resetter must put back.
+    local own = { name = "MenuFont", font = { "Fonts\\FRIZQT__.TTF", 12, "" } }
     for _, e in ipairs(entries) do
-      local button = { fontString = setmetatable({}, Region) }
+      local fs = setmetatable({}, Region)
+      fs:SetFontObject(own)
+      local button = { fontString = fs }
       for _, fn in ipairs(e.inits) do
         fn(button)
       end
-      e.font = button.fontString.font
+      e.font = fs.font
+      for _, fn in ipairs(e.resets) do
+        fn(button)
+      end
+      e.restored = fs.fontObject == own
     end
     return entries
   end
@@ -502,7 +518,12 @@ local function newEnv(opts)
     end,
   }
   _G.C_Spell = {
-    GetSpellName = function(id) return NAMES[id] or (find(id) and find(id).name) end,
+    GetSpellName = function(id)
+      if env.unknownNames and env.unknownNames[id] then
+        return nil
+      end
+      return NAMES[id] or (find(id) and find(id).name)
+    end,
     GetSpellSubtext = function() return nil end,
     GetSpellDescription = function(id)
       local e = find(id)
@@ -739,6 +760,45 @@ function tests.spellbook_still_loading_at_login()
   T.eq(env.drivers["HealRanksFrame:visibility"], "[group] show; hide")
 end
 
+function tests.spellbook_with_some_ranks_missing()
+  local env = newEnv()
+  local full = env.spells
+  env.spells = { full[1], full[2], full[3] } -- Healing Wave 1-3 only: the spell is there, ranks missing
+  env.load({ locked = true })
+  T.eq(#env.ns.internal.shown()[1].ranks, 3)
+  env.spells = full
+  env.runTimers() -- read again until two reads agree
+  T.eq(#env.ns.internal.shown()[1].ranks, 7)
+  T.eq(casting(3), { 913, 939, 8005 })
+end
+
+function tests.zone_in_starts_new_rereads()
+  local env = newEnv({ class = "PRIEST" }) -- Greater Heal and Heal never learned: every burst runs out
+  env.load({ locked = true })
+  for _ = 1, 30 do
+    env.runTimers()
+  end
+  T.eq(#env.timers, 0)
+  env.fire("PLAYER_ENTERING_WORLD")
+  T.ok(#env.timers > 0, "a zone-in reads the book again until it settles")
+end
+
+function tests.late_default_names_topped_up_until_edited()
+  local env = newEnv({ class = "PRIEST" })
+  env.unknownNames = { [2060] = true } -- Greater Heal's name not known at the first login
+  env.load({ locked = true })
+  T.eq(HealRanksDB.chars["Test Shaman"].spells, { "Flash Heal", "Heal" })
+  env.unknownNames = nil
+  env.fire("SPELLS_CHANGED")
+  T.eq(HealRanksDB.chars["Test Shaman"].spells, { "Flash Heal", "Greater Heal", "Heal" }, "added once known")
+  SlashCmdList.HEALRANKS("")
+  spellCheck(env, "Renew"):UserClick()
+  T.eq(HealRanksDB.chars["Test Shaman"].spellsDefault, nil, "an edited list is the player's")
+  env.unknownNames = { [2054] = true }
+  env.fire("SPELLS_CHANGED")
+  T.eq(HealRanksDB.chars["Test Shaman"].spells, { "Flash Heal", "Greater Heal", "Heal", "Renew" })
+end
+
 function tests.rereads_stop_for_unlearned_spells()
   local env = newEnv({ class = "PRIEST" }) -- Greater Heal and Heal not learned
   env.load({ locked = true })
@@ -904,14 +964,21 @@ function tests.font_dropdown_with_previews()
   T.eq(names, { "Friz Quadrata", "Arial Narrow", "Morpheus", "Skurri", "Expressway" })
   T.eq(entries[2].font, { "Fonts\\ARIALN.TTF", 13, "" }, "each entry drawn in its own font")
   T.eq(entries[5].font[1], "Fonts\\Expressway.ttf")
+  T.ok(entries[2].restored, "a pooled entry gets its own font back")
   T.ok(entries[1].selected() and not entries[2].selected())
   T.eq(c.preview.font, { "Fonts\\FRIZQT__.TTF", 10, "" }, "the sample row in the current font and size")
   entries[2].pick()
+  env.runTimers() -- the page refreshes after the menu has handled the pick
   T.eq(HealRanksDB.font, "Arial Narrow")
   T.eq(rowFor(env, 331).avgText.font[1], "Fonts\\ARIALN.TTF")
   T.eq(c.preview.font[1], "Fonts\\ARIALN.TTF")
   T.eq(c.fontMenu.Text.font[1], "Fonts\\ARIALN.TTF", "the dropdown shows the font in itself")
   T.ok(c.preview.text:find("/s", 1, true))
+  -- An aura change refreshes the page, but the font list is only rebuilt when the font changed.
+  local generated = c.fontMenu.generated
+  env.fire("UNIT_AURA", "player")
+  env.runTimers()
+  T.eq(c.fontMenu.generated, generated, "an open font list isn't rebuilt by aura changes")
   env.fire("PLAYER_REGEN_DISABLED")
   env.combat = true
   T.eq(c.fontMenu.enabled, false, "no font changes in combat")
@@ -935,9 +1002,10 @@ function tests.unusable_font_falls_back_and_text_is_redrawn()
   T.eq(avg.font[1], "Fonts\\FRIZQT__.TTF", "text never left without a usable font")
   T.eq(avg.text, "46")
   local sets = avg.textSets
-  env.runTimers() -- a moment later every font string is styled and drawn again
+  env.runTimers() -- a moment later every font string is styled and drawn again, and the page refreshes
   T.ok(avg.textSets > sets, "text drawn again for a font the client was still loading")
   T.eq(avg.text, "46")
+  T.ok(c.preview.text:find("can't be loaded", 1, true), "the sample says the font can't be used")
 end
 
 -- The standalone options window (no Settings API).

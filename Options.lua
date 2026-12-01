@@ -164,13 +164,28 @@ local function build()
           return core.Settings().font == name
         end, function()
           core.SetFont(name)
-          O.Refresh()
+          C_Timer.After(0, O.Refresh) -- after the menu has finished handling the pick
         end)
+        -- Entry buttons are pooled with every other menu (the game's and other addons'), and the
+        -- menu refuses SetFont on their text: set a font object, and put the entry's own back when
+        -- the button returns to the pool.
         entry:AddInitializer(function(button)
-          if button.fontString then
-            core.StyleFont(button.fontString, name, 13)
+          local fs = button.fontString
+          if fs and fs.SetFontObject then
+            if fs.healRanksOwn == nil then
+              fs.healRanksOwn = fs.GetFontObject and fs:GetFontObject() or false
+            end
+            fs:SetFontObject(core.FontObject(name, 13))
           end
         end)
+        if entry.AddResetter then
+          entry:AddResetter(function(button)
+            local fs = button.fontString
+            if fs and fs.healRanksOwn then
+              fs:SetFontObject(fs.healRanksOwn)
+            end
+          end)
+        end
       end
     end)
     controls.fontMenu = menu
@@ -292,7 +307,8 @@ end
 -- Show the current settings. `combat` overrides InCombatLockdown (still false while
 -- PLAYER_REGEN_DISABLED runs).
 function O.Refresh(combat)
-  if not (panel and core) then
+  -- Only while the page is on screen (OnShow refreshes it): this runs on aura changes too.
+  if not (panel and core) or not (panel.IsVisible or panel.IsShown)(panel) then
     return
   end
   if combat == nil then
@@ -315,11 +331,13 @@ function O.Refresh(combat)
   end
   if controls.fontMenu then
     local menu = controls.fontMenu
-    if menu.GenerateMenu then
+    -- Rebuilt only when the font changed, and never while open (that would close or scroll it).
+    if menu.GenerateMenu and controls.menuFont ~= s.font and not (menu.IsMenuOpen and menu:IsMenuOpen()) then
       menu:GenerateMenu() -- shows the current font as its text
+      controls.menuFont = s.font
     end
-    if menu.Text then
-      core.StyleFont(menu.Text, s.font, 13)
+    if menu.Text and menu.Text.SetFontObject then
+      menu.Text:SetFontObject(core.FontObject(s.font, 13))
     end
     enable(menu, not combat)
   else
@@ -328,7 +346,9 @@ function O.Refresh(combat)
     enable(controls.fontNext, not combat)
   end
   controls.preview:SetText("R5   804   322/s   4.23/m")
-  core.StyleFont(controls.preview, s.font, s.fontSize)
+  if not core.StyleFont(controls.preview, s.font, s.fontSize) then
+    controls.preview:SetText("R5   804   322/s   4.23/m   (font can't be loaded: drawn in the default)")
+  end
   controls.size:SetText(tostring(s.fontSize))
   controls.alpha:SetText(percent(s.alpha))
   controls.bg:SetText(percent(s.bgAlpha))
