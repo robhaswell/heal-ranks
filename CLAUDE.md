@@ -30,6 +30,10 @@ click-cast addon's hover keys). Any class. Public, intended for CurseForge.
   rank 3 read 251-285 and healed 249-283 (non-crit, combat log); rank 4 572 average against 567.
   DynamicTooltipsForever overstates ranks learned before level 20 (no lower-rank penalty), so its numbers disagree
   with this addon's.
+- Forever's Chain Heal text (2026-12-03, from a captured spellbook): "...Each jump is 50% as effective as the
+  previous target. Heals 3 total targets." (Classic's said "Each jump reduces the effectiveness of the heal by
+  50%"). `R.ParseJumps` reads both; per-second and per-mana figures count every target (user's choice), the
+  average stays the first target's.
 
 ## Layout
 

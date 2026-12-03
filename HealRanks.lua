@@ -286,7 +286,7 @@ local function readStats(id)
   end
   local info = C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(id)
   local castMs = type(info) == "table" and plain(info.castTime) or nil
-  return R.Stats(lo, hi, castMs, manaCost(id), over)
+  return R.Stats(lo, hi, castMs, manaCost(id), over, R.ParseJumps(desc))
 end
 
 -- Which ranked spells heal, from their top rank's text. A text not loaded yet is requested and
@@ -356,10 +356,15 @@ local function showTooltip(row)
   if s then
     local amount = s.min == s.max and R.Fmt(s.min)
       or string.format("%d to %d (average %s)", s.min, s.max, R.Fmt(s.avg))
-    GameTooltip:AddLine(amount .. (s.over and (" over " .. s.over .. " sec") or ""), 1, 1, 1)
+    GameTooltip:AddLine(amount .. (s.over and (" over " .. s.over .. " sec") or "")
+      .. (s.targets and " on the first target" or ""), 1, 1, 1)
+    if s.targets then
+      GameTooltip:AddLine(string.format("%s on all %d targets (each jump %s%% of the one before)", R.Fmt(s.total),
+        s.targets, R.Fmt(s.factor * 100)), 1, 1, 1)
+    end
     GameTooltip:AddLine(string.format("%s s cast, %s mana", R.Fmt(s.cast, 1), R.Fmt(s.cost)), 1, 1, 1)
-    GameTooltip:AddLine(string.format("%s per second of casting, %s per mana", R.Fmt(s.hps),
-      s.hpm and R.Fmt(s.hpm, 2) or "?"), 1, 1, 1)
+    GameTooltip:AddLine(string.format("%s per second of casting, %s per mana%s", R.Fmt(s.hps),
+      s.hpm and R.Fmt(s.hpm, 2) or "?", s.targets and (", all " .. s.targets .. " targets hit") or ""), 1, 1, 1)
     GameTooltip:AddLine("From the spell's own text: your spell power, no crits or overheal.", 0.6, 0.6, 0.6, true)
   else
     GameTooltip:AddLine("No numbers (the spell's text has none, or it hasn't loaded).", 0.6, 0.6, 0.6, true)

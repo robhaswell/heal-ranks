@@ -1,5 +1,11 @@
 # HealRanks
 
+## 0.3.5
+
+- Chain Heal (and any spell whose text says it jumps to more targets) shows its per second and per mana figures
+  as if every target is hit, each jump at the strength its text gives. The average stays the first target's;
+  the tooltip shows both.
+
 ## 0.3.4
 
 - Fixed: 0.3.3 didn't load ("FontString:SetText(): Font not set").

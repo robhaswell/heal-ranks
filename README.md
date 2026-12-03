@@ -12,7 +12,8 @@ in combat.
   Wave; Priest: Flash Heal, Greater Heal, Heal; Paladin: Holy Light, Flash of Light; Druid: Healing Touch,
   Regrowth). Any class can show any ranked spell.
 - Each rank shows its average amount, amount per second of casting and per mana, read from the spell's own
-  tooltip (your spell power included). Over-time heals show their total.
+  tooltip (your spell power included). Over-time heals show their total. Jumping heals (Chain Heal) count every
+  target in their per second and per mana figures.
 - Coloured key badges show which rank is on which key.
 - New ranks appear as you learn them.
 - Options (Options > AddOns > HealRanks, or `/healranks`): which spells, how many keys (1-9), when the stack shows

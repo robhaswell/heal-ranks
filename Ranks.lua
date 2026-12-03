@@ -133,6 +133,40 @@ function R.ParseAmount(desc)
   return nil
 end
 
+-- A spell that jumps between targets: how many it hits and each jump's share of the one before.
+-- "...jumps to heal additional nearby targets. ... Each jump is 50% as effective as the previous
+-- target. Heals 3 total targets." -> 3, 0.5 (Forever's Chain Heal)
+-- "Each jump reduces the effectiveness of the heal by 50%." / "Each jump reduces the damage by 30%." -> 0.5 / 0.7
+-- A count without a stated falloff counts every target in full. Nil unless it hits 2 or more.
+function R.ParseJumps(desc)
+  if type(desc) ~= "string" then
+    return nil
+  end
+  local targets = tonumber(desc:match("(%d+) total targets"))
+  if not targets or targets < 2 then
+    return nil
+  end
+  local factor = 1
+  local share = desc:match("[Jj]ump[^.]-(%d+)%% as effective")
+  local cut = desc:match("[Jj]ump[^.]-reduces[^.]- by (%d+)%%")
+  if share then
+    factor = tonumber(share) / 100
+  elseif cut then
+    factor = 1 - tonumber(cut) / 100
+  end
+  return targets, factor
+end
+
+-- Every target's share added up: 3 targets at 50% a jump -> 1 + 0.5 + 0.25.
+function R.JumpTotal(targets, factor)
+  local total, share = 0, 1
+  for _ = 1, targets do
+    total = total + share
+    share = share * factor
+  end
+  return total
+end
+
 local HEAL_WORDS = { heal = true, heals = true, healed = true, healing = true }
 
 -- Whether a spell's text talks about healing ("health" doesn't count).
@@ -158,19 +192,25 @@ end
 
 -- Average amount, amount per second of casting (at least a GCD) and per mana, from the text's
 -- range, the cast time in ms and the mana cost. `over`: an over-time effect's seconds (the
--- average is its total). Nil without a range.
-function R.Stats(minAmount, maxAmount, castMs, cost, over)
+-- average is its total). `targets`, `factor`: a jumping spell's (R.ParseJumps); its per-second and
+-- per-mana figures count every target hit (`total`), its average stays the first target's. Nil
+-- without a range.
+function R.Stats(minAmount, maxAmount, castMs, cost, over, targets, factor)
   if type(minAmount) ~= "number" or type(maxAmount) ~= "number" then
     return nil
   end
   local avg = (minAmount + maxAmount) / 2
-  local s = { min = minAmount, max = maxAmount, avg = avg, cost = cost, over = over }
+  local s = { min = minAmount, max = maxAmount, avg = avg, total = avg, cost = cost, over = over }
+  if type(targets) == "number" and targets >= 2 and type(factor) == "number" then
+    s.targets, s.factor = targets, factor
+    s.total = avg * R.JumpTotal(targets, factor)
+  end
   if type(castMs) == "number" then -- unknown cast time: no per-second figure rather than a wrong one
     s.cast = castMs / 1000
-    s.hps = avg / math.max(s.cast, R.GCD)
+    s.hps = s.total / math.max(s.cast, R.GCD)
   end
   if type(cost) == "number" and cost > 0 then
-    s.hpm = avg / cost
+    s.hpm = s.total / cost
   end
   return s
 end

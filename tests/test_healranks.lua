@@ -49,6 +49,28 @@ function tests.stats()
   local noCast = R.Stats(10, 20, nil, 5)
   T.eq({ noCast.cast, noCast.hps, noCast.hpm }, { nil, nil, 3 }, "unknown cast time: no per-second figure")
   T.eq(R.Stats(45, 45, 0, 30, 15).over, 15)
+  local chain = R.Stats(299, 336, 2500, 260, nil, 3, 0.5)
+  T.eq({ chain.avg, chain.total, chain.targets }, { 317.5, 317.5 * 1.75, 3 }, "average: first target; total: all")
+  T.ok(math.abs(chain.hps - 317.5 * 1.75 / 2.5) < 1e-9, "hps counts every target")
+  T.ok(math.abs(chain.hpm - 317.5 * 1.75 / 260) < 1e-9, "hpm counts every target")
+  T.eq(R.Stats(10, 20, 1000, 5).total, 15)
+end
+
+function tests.parse_jumps()
+  local R = loadRanks()
+  T.eq({ R.ParseJumps("Heals the friendly target for 299 to 336, then jumps to heal additional nearby targets.  If "
+    .. "cast on a party member, the heal will only jump to other party members.  Each jump is 50% as effective as the "
+    .. "previous target.  Heals 3 total targets.") }, { 3, 0.5 }, "Forever's Chain Heal")
+  T.eq({ R.ParseJumps("Heals the friendly target for 320 to 368, then jumps to heal additional nearby targets.  Each "
+    .. "jump reduces the effectiveness of the heal by 50%.  Heals 3 total targets.") }, { 3, 0.5 })
+  T.eq({ R.ParseJumps("Hurls a lightning bolt at the enemy, dealing 250 to 279 Nature damage and then jumping to "
+    .. "additional nearby enemies.  Each jump reduces the damage by 30%.  Affects 3 total targets.") }, { 3, 0.7 })
+  T.eq({ R.ParseJumps("Strikes 4 total targets.") }, { 4, 1 }, "no falloff stated: every target in full")
+  T.eq(R.ParseJumps("Heals a friendly target for 718 to 817."), nil)
+  T.eq(R.ParseJumps("Hits 1 total targets."), nil)
+  T.eq(R.ParseJumps(nil), nil)
+  T.eq(R.JumpTotal(3, 0.5), 1.75)
+  T.ok(math.abs(R.JumpTotal(3, 0.7) - 2.19) < 1e-9)
 end
 
 function tests.default_and_saved_slots()
@@ -143,7 +165,10 @@ end
 local SHAMAN_OTHERS = {
   heal(8004, "Lesser Healing Wave", 1, 172, 195, 1304, 100), heal(8008, "Lesser Healing Wave", 2, 253, 282, 1304, 138),
   heal(8010, "Lesser Healing Wave", 3, 330, 369, 1304, 176), heal(10466, "Lesser Healing Wave", 4, 434, 485, 1304, 223),
-  heal(1064, "Chain Heal", 1, 320, 368, 2174, 260),
+  { id = 1064, name = "Chain Heal", rank = 1, cast = 2500, cost = 260,
+    desc = "Heals the friendly target for 299 to 336, then jumps to heal additional nearby targets.  If cast on a "
+      .. "party member, the heal will only jump to other party members.  Each jump is 50% as effective as the "
+      .. "previous target.  Heals 3 total targets." },
   { id = 16176, name = "Ancestral Healing", rank = 1, passive = true, desc = "Increases your target's armor." },
   { id = 403, name = "Lightning Bolt", rank = 1, desc = "Causes 15 to 17 Nature damage.", cast = 1500, cost = 15 },
   { id = 529, name = "Lightning Bolt", rank = 2, desc = "Causes 28 to 33 Nature damage.", cast = 2000, cost = 30 },
@@ -858,6 +883,21 @@ function tests.priest_defaults_and_over_time_heals()
   T.eq(rowFor(env, 139).hpsText.text, "30/s", "a HoT's total over a GCD")
   env.enter(rowFor(env, 139))
   T.ok(GameTooltip.lines[2]:find("over 15 sec", 1, true), GameTooltip.lines[2])
+end
+
+function tests.chain_heal_counts_every_target()
+  local env = newEnv()
+  env.load({ locked = true })
+  SlashCmdList.HEALRANKS("")
+  spellCheck(env, "Chain Heal"):UserClick()
+  local row = rowFor(env, 1064)
+  T.eq(row.avgText.text, "318", "the first target's average")
+  T.eq(row.hpsText.text, "222/s", "317.5 x 1.75 over a 2.5 s cast")
+  T.eq(row.hpmText.text, "2.14/m", "317.5 x 1.75 per 260 mana")
+  env.enter(row)
+  local text = table.concat(GameTooltip.lines, "\n")
+  T.ok(text:find("556 on all 3 targets (each jump 50% of the one before)", 1, true), text)
+  T.ok(text:find("all 3 targets hit", 1, true), text)
 end
 
 function tests.class_without_defaults()
