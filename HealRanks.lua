@@ -58,6 +58,22 @@ local isHeal = {} -- [spell name] = its text mentions healing
 local pending = {} -- work deferred until combat ends: rebuild, stats, stopMove
 local statsQueued = false
 local retries = 0
+-- Debug build (Debug.lua): why the next stats read happens, and the ranks read this session.
+local reasons, reasonOrder, readOnce = {}, {}, {}
+local function because(why)
+  if not reasons[why] then
+    reasonOrder[#reasonOrder + 1] = why
+  end
+  reasons[why] = (reasons[why] or 0) + 1
+end
+local function takeReasons()
+  local parts = {}
+  for _, why in ipairs(reasonOrder) do
+    parts[#parts + 1] = why .. (reasons[why] > 1 and (" x" .. reasons[why]) or "")
+  end
+  reasons, reasonOrder = {}, {}
+  return #parts > 0 and table.concat(parts, ", ") or "?"
+end
 -- At login the client can hand out a spellbook that is still filling in (2026-12-01: Healing Wave
 -- and Chain Heal missing, Lesser Healing Wave there) and send no SPELLS_CHANGED once it's done. So
 -- after each login, zone-in or spell change the book is read again every few seconds until two reads
@@ -762,6 +778,17 @@ readingSettled = function(key)
   return now - keySeen.since >= READING_SETTLE and now - zoneAt >= ZONE_SETTLE
 end
 
+-- The text the stack drew for a rank (debug build).
+local function rowText(id)
+  for _, row in ipairs(rows) do
+    if row.rankData and row.rankData.id == id and row:IsShown() then
+      return table.concat({ row.rankText:GetText() or "", row.avgText:GetText() or "", row.hpsText:GetText() or "",
+        row.hpmText:GetText() or "" }, " ")
+    end
+  end
+  return nil
+end
+
 local function refreshStats()
   statsQueued = false
   if inCombat() then
@@ -779,8 +806,10 @@ local function refreshStats()
   if stat.inside and key == nil then
     missing = true -- stats not known yet: read again rather than settle for another set
   end
+  local reads = {}
   for _, group in ipairs(shown) do
     for _, r in ipairs(group.ranks) do
+      local old = stats[r.id]
       local s, unloaded = readStats(r.id, stat)
       if zoning and stats[r.id] and stats[r.id].source ~= nil then
         -- just out of a dungeon: its numbers kept (a follow-up read comes once the zone has settled).
@@ -796,6 +825,7 @@ local function refreshStats()
           stats[r.id] = nil -- read in or out of a dungeon, and no longer true
         end
       end
+      reads[#reads + 1] = { group = group, r = r, old = old, new = stats[r.id] } -- what is shown
     end
   end
   if ((outside and key ~= nil and not stat.record) or zoning) and not settleQueued and settleRuns < 5 then
@@ -809,8 +839,30 @@ local function refreshStats()
   end
   redraw()
   refreshOptions()
+  if ns.Debug then
+    local why, lines = takeReasons(), {}
+    for _, x in ipairs(reads) do
+      -- Per rank: nil (not read yet), "none" (no numbers yet), "ok", "lost" (numbers gone, old kept).
+      -- A rank that keeps giving nothing is logged once, not on every read.
+      local id = x.r.id
+      local state = readOnce[id]
+      local first = state == nil or (state == "none" and x.new ~= nil)
+      if first or state == "ok" or (state == "lost" and x.new) then
+        lines[#lines + 1] = ns.Debug.Read(x.group.name, x.r, x.old, x.new, first, why, rowText(id))
+      end
+      if x.new then
+        readOnce[id] = "ok"
+      elseif state == "ok" then
+        readOnce[id] = "lost"
+      else
+        readOnce[id] = state or "none"
+      end
+    end
+    ns.Debug.Report(lines, why)
+  end
   if missing and retries < 5 then
     retries = retries + 1
+    because("spell text not loaded yet, retry " .. retries)
     scheduleStats(2)
   end
 end
@@ -867,6 +919,7 @@ local function rebuild()
     settle.queued = true
     C_Timer.After(BOOK_RETRY_DELAY, function()
       settle.queued = false
+      because("spellbook re-read " .. settle.tries)
       rebuild()
     end)
   end
@@ -947,6 +1000,7 @@ function core.SetSpellShown(name, on)
   end
   char.spells = list
   char.spellsDefault = nil
+  because("options: " .. name .. (on and " shown" or " hidden"))
   rebuild()
   return true
 end
@@ -956,6 +1010,7 @@ function core.SetCount(n)
     return false
   end
   db.count = R.ClampCount(n)
+  because("options: number of keys")
   rebuild()
   return true
 end
@@ -1107,6 +1162,8 @@ local function slash(msg)
     core.ResetPosition()
   elseif cmd == "status" then
     say(core.Status())
+  elseif cmd == "debug" and ns.Debug then
+    ns.Debug.Dump(shown, stats, rowText)
   elseif ns.Options then
     ns.Options.Open()
   else
@@ -1171,6 +1228,11 @@ local function init()
     char.spellsDefault = true -- topped up as the client learns names; ends once the list is edited
   end
 
+  if ns.Debug then
+    local meta = C_AddOns and C_AddOns.GetAddOnMetadata
+    ns.Debug.Login(meta and meta("HealRanks", "Version") or nil)
+  end
+
   SLASH_HEALRANKS1 = "/healranks"
   SLASH_HEALRANKS2 = "/hranks"
   SlashCmdList.HEALRANKS = slash
@@ -1181,7 +1243,10 @@ local function init()
     ns.Options.Init(core)
   end
   core.PreloadFonts() -- last: a nicety, it must never stop the stack being built
-  C_Timer.After(LATE_REREAD, rereadBook)
+  C_Timer.After(LATE_REREAD, function()
+    because("late spellbook re-read")
+    rereadBook()
+  end)
   for _, e in ipairs({ "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_EQUIPMENT_CHANGED",
     "PLAYER_DAMAGE_DONE_MODS", "TRAIT_CONFIG_UPDATED", "PLAYER_TALENT_UPDATE", "SPELL_DATA_LOAD_RESULT" }) do
     register(e)
@@ -1191,6 +1256,13 @@ end
 
 events:RegisterEvent("PLAYER_LOGIN")
 events:SetScript("OnEvent", function(_, event)
+  if event == "PLAYER_LOGIN" then
+    because("login")
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    because("end of combat")
+  elseif event ~= "PLAYER_REGEN_DISABLED" then
+    because(event)
+  end
   if event == "PLAYER_LOGIN" then
     class = select(2, UnitClass("player"))
     init()
