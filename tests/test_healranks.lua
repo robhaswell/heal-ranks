@@ -448,6 +448,10 @@ local function newEnv(opts)
   end
   _G.issecretvalue = function(v) return env.secret[v] == true end
   _G.UnitClass = function() return "Class", env.class end
+  _G.UnitLevel = function() return env.level or 46 end
+  _G.date = function(fmt) return os.date(fmt, env.now or 0) end
+  _G.time = function() return env.now or 0 end
+  _G.GetSpellBonusHealing = function() return env.healing or 118 end
   _G.UNKNOWNOBJECT = "Unknown"
   _G.UnitName = function() return opts.first or "Test", opts.last or "Shaman" end
   _G.C_EventUtils = not opts.noEventUtils and {
@@ -573,6 +577,9 @@ local function newEnv(opts)
     _G.HealRanksDB = saved
     local ns = {}
     assert(loadfile(dir .. "Ranks.lua"))("HealRanks", ns)
+    if not env.noDebug then
+      assert(loadfile(dir .. "Debug.lua"))("HealRanks", ns)
+    end
     assert(loadfile(dir .. "HealRanks.lua"))("HealRanks", ns)
     assert(loadfile(dir .. "Options.lua"))("HealRanks", ns)
     env.ns = ns
@@ -865,6 +872,105 @@ function tests.stats_refresh_waits_for_combat_end()
   env.combat = false
   env.fire("PLAYER_REGEN_ENABLED")
   T.eq(rowFor(env, 8005).avgText.text, "868")
+end
+
+-- Debug build: first reads and changes go to HealRanksDB.debugLog with why; changes also to chat.
+function tests.debug_log_first_reads_and_changes()
+  local env = newEnv()
+  env.load({ locked = true })
+  local log = HealRanksDB.debugLog
+  T.ok(log[1].login and log[1].session == 1, "a login marker")
+  local firsts = 0
+  for _, e in ipairs(log) do
+    if e.first then
+      firsts = firsts + 1
+      T.eq(e.why, "login")
+    end
+  end
+  T.eq(firsts, 7, "each shown rank's first read")
+  T.eq(log[2].row, "R1 " .. log[2].row:match("^R1 (.*)$"), "the drawn row")
+  T.ok(log[2].costs:find("cost=", 1, true), log[2].costs)
+  local said = #env.messages
+  for _, m in ipairs(env.messages) do
+    T.ok(not m:find("HealRanks debug", 1, true), "first reads aren't said in chat: " .. m)
+  end
+
+  local n = #log
+  env.fire("UNIT_AURA", "player")
+  env.fire("UNIT_AURA", "player")
+  env.runTimers()
+  T.eq(#log, n, "nothing changed, nothing logged")
+
+  local s = env.spells[3]
+  env.spells[3] = { s[1], s[2], s[3], s[4], s[5], 40 } -- rank 3 suddenly costs 40
+  env.fire("UNIT_AURA", "player")
+  env.fire("PLAYER_EQUIPMENT_CHANGED")
+  env.fire("UNIT_AURA", "player")
+  env.runTimers()
+  T.eq(#log, n + 1)
+  local e = log[#log]
+  T.eq(e.why, "UNIT_AURA x2, PLAYER_EQUIPMENT_CHANGED")
+  T.eq({ e.spell, e.rank, e.id, e.first }, { "Healing Wave", 3, s[1], nil })
+  T.eq(e.changes[1], "cost " .. s[6] .. " -> 40")
+  T.ok(e.changes[3]:find("^per mana "), e.changes[3])
+  T.ok(e.row:find("/m", 1, true), e.row)
+  T.eq(#env.messages, said + 1, "one chat line")
+  local m = env.messages[#env.messages]
+  T.ok(m:find("Healing Wave R3: cost " .. s[6] .. " -> 40", 1, true) and m:find("(after UNIT_AURA x2", 1, true), m)
+
+  env.combat = true
+  env.spells[3] = s
+  env.fire("UNIT_AURA", "player")
+  env.runTimers()
+  T.eq(#log, n + 1, "no reads in combat")
+  env.combat = false
+  env.fire("PLAYER_REGEN_ENABLED")
+  T.eq(log[#log].why, "UNIT_AURA, end of combat")
+
+  SlashCmdList.HEALRANKS("debug")
+  T.ok(env.messages[#env.messages]:find("entries in the log", 1, true), env.messages[#env.messages])
+  T.ok(env.messages[#env.messages - 1]:find("drawn: R7", 1, true), env.messages[#env.messages - 1])
+end
+
+function tests.debug_rank_without_numbers_logged_once()
+  local env = newEnv()
+  env.unloadedIds = { [8005] = true }
+  env.load({ locked = true })
+  local function entries()
+    local out = {}
+    for _, e in ipairs(HealRanksDB.debugLog) do
+      if e.id == 8005 then
+        out[#out + 1] = e
+      end
+    end
+    return out
+  end
+  for _ = 1, 8 do
+    env.fire("UNIT_AURA", "player")
+    env.runTimers()
+  end
+  T.eq(#entries(), 1, "logged once while it has no numbers")
+  T.eq(entries()[1].now, "no numbers")
+  env.unloadedIds = nil
+  env.fire("UNIT_AURA", "player")
+  env.runTimers()
+  T.eq(#entries(), 2)
+  T.ok(entries()[2].first and entries()[2].now:find("/m", 1, true), entries()[2].now)
+end
+
+function tests.debug_sessions_counted()
+  local env = newEnv()
+  env.load({ locked = true })
+  local saved = HealRanksDB
+  local env2 = newEnv()
+  env2.load(saved)
+  local logins = {}
+  for _, e in ipairs(HealRanksDB.debugLog) do
+    if e.login then
+      logins[#logins + 1] = e.session
+    end
+  end
+  T.eq(logins, { 1, 2 })
 end
 
 function tests.priest_defaults_and_over_time_heals()
