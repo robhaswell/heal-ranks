@@ -67,3 +67,8 @@ in game. Don't push version tags (a pushed `v*` tag uploads) or set up the Curse
   `_forever_\Interface\AddOns\HealRanks`. Promote a reviewed commit with
   `git -C ..\heal-ranks-live checkout --detach <commit>`, then `/reload`. Never point the junction at the dev tree,
   and don't edit the live worktree.
+- **The user's install runs the `debug` branch** (user, 2026-12-04): main plus one commit, Debug.lua, which logs
+  every change to a rank's figures and why to `HealRanksDB.debugLog` (and chat) and adds `/healranks debug`. After
+  each change to main: `git switch debug`, `git rebase main` (the toc's version becomes `<version>-debug`), run the
+  tests, `git push --force-with-lease origin debug`, and promote the debug tip, not main. Never tag or release from
+  `debug`. Read the log in `WTF\Account\...\SavedVariables\HealRanks.lua` after a `/reload` or logout.
