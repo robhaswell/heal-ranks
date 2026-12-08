@@ -290,6 +290,91 @@ function R.LookupReading(store, key, id, level, healing)
   return nil
 end
 
+-- Outside, a rank's amount is close to a straight line in bonus healing at one level (base + slope x
+-- healing; the low-rank penalty shrinks the slope, and it depends on level). R.FitReading works the
+-- amount at `healing` out from the readings at `level` with different bonus healing values. It returns
+-- nil when there are fewer than 2, when they span less than FIT_MIN_SPREAD bonus healing (the text's
+-- rounding would swamp the slope), when `healing` lies more than the span beyond them, when a slope is
+-- negative, when (3 or more readings) one is off the line by more than FIT_TOLERANCE (a percentage
+-- effect, a talent or buff, was different, so the line isn't to be trusted), or when the result is not
+-- 0 < min <= max.
+R.FIT_TOLERANCE = { abs = 2, rel = 0.03 }
+R.FIT_MIN_SPREAD = 20
+
+-- Whether an amount agrees with an expected one, within FIT_TOLERANCE.
+function R.Agrees(amount, expected)
+  return type(amount) == "number" and type(expected) == "number"
+    and math.abs(amount - expected) <= math.max(R.FIT_TOLERANCE.abs, R.FIT_TOLERANCE.rel * expected)
+end
+
+local function fitLine(xs, ys)
+  local n, sx, sy = #xs, 0, 0
+  for i = 1, n do
+    sx, sy = sx + xs[i], sy + ys[i]
+  end
+  local mx, my = sx / n, sy / n
+  local sxx, sxy = 0, 0
+  for i = 1, n do
+    sxx = sxx + (xs[i] - mx) ^ 2
+    sxy = sxy + (xs[i] - mx) * (ys[i] - my)
+  end
+  local slope = sxy / sxx
+  return my - slope * mx, slope
+end
+
+-- On success: { min, max, n (readings), low, high (their bonus healing), keys (the sets used) }.
+function R.FitReading(store, id, level, healing)
+  if type(level) ~= "number" or type(healing) ~= "number" then
+    return nil
+  end
+  local byHealing = {} -- [healing] = { lo, hi, n, key }: the reading used last for each healing value
+  for key, s in pairs(store) do
+    local x = type(s) == "table" and type(s.spells) == "table" and s.spells[id]
+    if type(x) == "table" and type(x[1]) == "number" and type(x[2]) == "number" and s.level == level
+      and type(s.healing) == "number" then
+      local had = byHealing[s.healing]
+      local n = tonumber(s.n) or 0
+      if not had or n > had[3] then
+        byHealing[s.healing] = { x[1], x[2], n, key }
+      end
+    end
+  end
+  local xs, los, his, keys = {}, {}, {}, {}
+  for h, r in pairs(byHealing) do
+    xs[#xs + 1], los[#los + 1], his[#his + 1], keys[#keys + 1] = h, r[1], r[2], r[4]
+  end
+  if #xs < 2 then
+    return nil
+  end
+  local lowest, highest = math.huge, -math.huge
+  for _, h in ipairs(xs) do
+    lowest, highest = math.min(lowest, h), math.max(highest, h)
+  end
+  local spread = highest - lowest
+  if spread < R.FIT_MIN_SPREAD or healing < lowest - spread or healing > highest + spread then
+    return nil
+  end
+  local out = {}
+  for k, ys in ipairs({ los, his }) do
+    local a, b = fitLine(xs, ys)
+    if b < 0 then
+      return nil
+    end
+    if #xs >= 3 then
+      for i = 1, #xs do
+        if not R.Agrees(ys[i], a + b * xs[i]) then
+          return nil
+        end
+      end
+    end
+    out[k] = math.floor(a + b * healing + 0.5)
+  end
+  if out[1] <= 0 or out[1] > out[2] then
+    return nil
+  end
+  return { min = out[1], max = out[2], n = #xs, low = lowest, high = highest, keys = keys }
+end
+
 -- Spellbook entries ({ id, rank }) in rank order; entries without a rank number keep their
 -- spellbook order after the numbered ones.
 function R.SortRanks(list)

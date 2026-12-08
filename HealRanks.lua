@@ -28,10 +28,13 @@ local COLUMN_GAP = 4
 -- Number colours by where a rank's amount came from (readStats): its live text or, in an
 -- instance, a reading from outside with these stats ("same"), with other stats, or none.
 local SOURCE_COLOURS = {
-  live = { 1, 1, 1 }, same = { 1, 1, 1 }, other = { 1, 0.82, 0 }, instance = { 1, 0.5, 0.2 },
+  live = { 1, 1, 1 }, same = { 1, 1, 1 }, fitted = { 0.7, 0.9, 1 }, other = { 1, 0.82, 0 },
+  instance = { 1, 0.5, 0.2 },
 }
 local SOURCE_NOTES = {
   same = "In an instance: amounts read outside with your current stats (the game's text inside overstates low ranks).",
+  fitted = "In an instance: worked out for your current bonus healing from amounts read outside with "
+    .. "other gear (each rank's heal grows in a straight line with bonus healing).",
   other = "In an instance: amounts read outside with other gear, buffs or level (none yet with your current "
     .. "bonus healing). Step outside like this to update them.",
   instance = "In an instance with no reading from outside yet: the game's text here overstates low ranks, "
@@ -333,11 +336,28 @@ local function readStats(id, stat)
     end
     return nil, true
   end
+  local fit
   if stat.inside then
     local rlo, rhi, match, rkey = R.LookupReading(char.readings, stat.key, id, stat.level, stat.healing)
+    if match ~= "same" then
+      -- no reading with these stats: work it out from readings at other bonus healing, if they line up
+      local f = R.FitReading(char.readings, id, stat.level, stat.healing)
+      if f then
+        rlo, rhi, match, rkey = f.min, f.max, "fitted", nil
+        fit = f
+        for _, k in ipairs(f.keys) do
+          char.readings[k].n = nextReadingSeq() -- used: kept
+        end
+        if R.Agrees(lo, f.min) and R.Agrees(hi, f.max) then
+          rlo, rhi = lo, hi -- the live text agrees (a rank the instance doesn't change): exact
+        end
+      end
+    end
     if rlo then
       lo, hi, source = rlo, rhi, match
-      char.readings[rkey].n = nextReadingSeq() -- used: kept
+      if rkey then
+        char.readings[rkey].n = nextReadingSeq() -- used: kept
+      end
     elseif lo then
       source = "instance"
     end
@@ -351,7 +371,7 @@ local function readStats(id, stat)
   local castMs = type(info) == "table" and plain(info.castTime) or nil
   local s = R.Stats(lo, hi, castMs, manaCost(id), over, R.ParseJumps(desc))
   if s then
-    s.source = source
+    s.source, s.fit = source, fit
   end
   return s
 end
@@ -437,12 +457,17 @@ local function showTooltip(row)
     GameTooltip:AddLine(string.format("%s per second of casting, %s per mana%s", R.Fmt(s.hps),
       s.hpm and R.Fmt(s.hpm, 2) or "?", s.targets and (", all " .. s.targets .. " targets hit") or ""), 1, 1, 1)
     local from = s.source == "same" and "From the spell's text, read outside: your spell power"
+      or s.source == "fitted" and "Worked out from the spell's text, read outside at other bonus healing: your spell power"
       or s.source == "other" and "From the spell's text, read outside: the spell power you had then"
       or "From the spell's own text: your spell power"
     GameTooltip:AddLine(from .. ", no crits or overheal.", 0.6, 0.6, 0.6, true)
     if s.source then
       local c = SOURCE_COLOURS[s.source]
       GameTooltip:AddLine(SOURCE_NOTES[s.source], c[1], c[2], c[3], true)
+      if s.fit then
+        GameTooltip:AddLine(string.format("From %d readings at bonus healing %d to %d.", s.fit.n, s.fit.low,
+          s.fit.high), c[1], c[2], c[3], true)
+      end
     end
   else
     GameTooltip:AddLine("No numbers (the spell's text has none, or it hasn't loaded).", 0.6, 0.6, 0.6, true)

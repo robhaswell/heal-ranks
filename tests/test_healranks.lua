@@ -85,6 +85,49 @@ function tests.readings_remembered_and_looked_up()
   T.ok(store.k20 and store.k16 and not store.k15 and not store["48:328"])
 end
 
+function tests.fit_reading()
+  local R = loadRanks()
+  local function fit(store, id, level, healing)
+    local f = R.FitReading(store, id, level, healing)
+    if not f then
+      return nil
+    end
+    table.sort(f.keys)
+    return { f.min, f.max, f.n, f.low, f.high, table.concat(f.keys, ",") }
+  end
+  local store = {}
+  R.RememberReading(store, "48:100", 48, 100, 547, 200, 230, 1)
+  T.eq(fit(store, 547, 48, 150), nil, "one reading: no line")
+  R.RememberReading(store, "48:300", 48, 300, 547, 220, 250, 2)
+  T.eq(fit(store, 547, 48, 200), { 210, 240, 2, 100, 300, "48:100,48:300" }, "between")
+  T.eq(fit(store, 547, 48, 400), { 230, 260, 2, 100, 300, "48:100,48:300" }, "beyond")
+  T.eq(fit(store, 547, 48, 501), nil, "too far beyond")
+  T.eq(fit(store, 547, 49, 200), nil, "other levels don't count")
+  R.RememberReading(store, "49:100", 49, 100, 547, 300, 330, 3)
+  T.eq(fit(store, 547, 48, 200), { 210, 240, 2, 100, 300, "48:100,48:300" })
+  R.RememberReading(store, "48:200", 48, 200, 547, 211, 241, 4) -- on the line (within 2)
+  T.eq(fit(store, 547, 48, 250), { 215, 245, 3, 100, 300, "48:100,48:200,48:300" })
+  R.RememberReading(store, "48:200", 48, 200, 547, 260, 290, 5) -- a buff: off the line
+  T.eq(fit(store, 547, 48, 250), nil, "off the line: not trusted")
+  local down = {}
+  R.RememberReading(down, "a", 48, 100, 547, 250, 260, 1)
+  R.RememberReading(down, "b", 48, 300, 547, 200, 210, 2)
+  T.eq(fit(down, 547, 48, 200), nil, "a negative slope")
+  local close = {}
+  R.RememberReading(close, "a", 48, 118, 547, 251, 285, 1)
+  R.RememberReading(close, "b", 48, 120, 547, 252, 286, 2)
+  T.eq(fit(close, 547, 48, 119), nil, "readings too close together")
+  local cross = {}
+  R.RememberReading(cross, "a", 48, 100, 547, 100, 104, 1)
+  R.RememberReading(cross, "b", 48, 200, 547, 120, 114, 2)
+  T.eq(fit(cross, 547, 48, 300), nil, "min passes max")
+  local bad = { a = { n = 1, level = 48, healing = 100, spells = { [547] = { 250 } } },
+    b = { n = 2, level = 48, healing = 300, spells = { [547] = { 270, 300 } } } }
+  T.eq(fit(bad, 547, 48, 200), nil, "a reading without a max is skipped")
+  T.eq(fit(store, 547, 48, nil), nil)
+  T.ok(R.Agrees(102, 100) and R.Agrees(309, 300) and not R.Agrees(310, 300) and not R.Agrees(13, 10) and not R.Agrees(nil, 1))
+end
+
 function tests.parse_jumps()
   local R = loadRanks()
   T.eq({ R.ParseJumps("Heals the friendly target for 299 to 336, then jumps to heal additional nearby targets.  If "
@@ -1041,6 +1084,44 @@ function tests.gear_swap_back_to_a_known_set_waits()
   env.fire("PLAYER_EQUIPMENT_CHANGED")
   env.runTimers()
   T.eq(HealRanksDB.chars["Test Shaman"].readings["46:118"].spells[id][1], before, "not recorded mid-swap")
+end
+
+local function R_fmt(n)
+  return string.format("%.0f", n)
+end
+
+function tests.instance_works_out_unseen_gear()
+  local env = newEnv()
+  env.load({ locked = true })
+  local id = env.spells[3][1]
+  local base = env.spells[3]
+  local function at(healing, extra) -- rank 3's text: +0.1 a point of healing, plus `extra` inside
+    env.healing = healing
+    local add = math.floor(healing / 10) + (extra or 0)
+    env.spells[3] = { base[1], base[2], base[3] + add, base[4] + add, base[5], base[6] }
+    env.fire("PLAYER_EQUIPMENT_CHANGED")
+    settle(env)
+  end
+  at(100)
+  at(300) -- two outside readings
+  env.instance = "party"
+  env.fire("PLAYER_ENTERING_WORLD")
+  at(200, 250) -- a set never worn outside, inside where the text is inflated
+  local row = rowFor(env, id)
+  T.eq(row.avgText.text, R_fmt((base[3] + base[4]) / 2 + 20), "worked out: halfway")
+  T.eq(row.avgText.color, { 0.7, 0.9, 1 })
+  env.enter(row)
+  local tip = table.concat(GameTooltip.lines, "\n")
+  T.ok(tip:find("From 2 readings at bonus healing 100 to 300", 1, true))
+  T.ok(tip:find("Worked out from the spell's text", 1, true))
+  env.leave(row)
+  -- the live text within a point of the line (a rank the instance doesn't change): it is used, exact
+  at(200, 1)
+  T.eq(row.avgText.text, R_fmt((base[3] + base[4]) / 2 + 21), "the live text")
+  T.eq(row.avgText.color, { 0.7, 0.9, 1 })
+  -- the sets used by the fit are kept as used
+  local readings = HealRanksDB.chars["Test Shaman"].readings
+  T.ok(readings["46:100"].n > 2 and readings["46:300"].n > 2)
 end
 
 function tests.later_swaps_still_remembered()

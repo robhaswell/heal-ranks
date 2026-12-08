@@ -1,5 +1,11 @@
 # HealRanks
 
+## 0.4.1
+
+- Inside a dungeon in gear HealRanks hasn't seen outside, it works each rank's amount out from readings taken
+  outside at two or more other bonus healing values (a rank's heal grows in a straight line with bonus healing),
+  shown in light blue. Readings that don't line up (a talent or buff was different) aren't used.
+
 ## 0.4.0
 
 - Inside dungeons and raids, WoW Forever's spell text overstates low ranks (often more than double), while the

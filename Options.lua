@@ -33,7 +33,9 @@ local SETUP_TEXT = table.concat({
 local DUNGEON_TEXT = "Inside dungeons and raids, WoW Forever's spell text overstates low ranks: it leaves out the "
   .. "penalty for ranks learned far below your level, but the heals themselves don't change. So in an instance "
   .. "HealRanks shows the amounts it last read outside at the same level and bonus healing, which covers "
-  .. "gear sets and buffs. |cffffd100Yellow|r numbers were read outside with other gear, buffs or level; "
+  .. "gear sets and buffs. Put on gear inside that it hasn't seen, and it works the amounts out from readings "
+  .. "with two or more other bonus healing values (|cffb3e6fflight blue|r). |cffffd100Yellow|r numbers were read "
+  .. "outside with other gear, buffs or level; "
   .. "|cffff8033orange|r ones come from inside and may be too high. Step outside once in each set of gear you "
   .. "heal in to record it."
 
