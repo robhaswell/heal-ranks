@@ -25,6 +25,18 @@ local SLOT_COLOURS = {
   { 0.30, 0.85, 0.85 }, { 1.00, 0.40, 0.40 }, { 0.70, 0.70, 0.70 }, { 0.60, 0.45, 0.30 },
 }
 local COLUMN_GAP = 4
+-- Number colours by where a rank's amount came from (readStats): its live text or, in an
+-- instance, a reading from outside with these stats ("same"), with other stats, or none.
+local SOURCE_COLOURS = {
+  live = { 1, 1, 1 }, same = { 1, 1, 1 }, other = { 1, 0.82, 0 }, instance = { 1, 0.5, 0.2 },
+}
+local SOURCE_NOTES = {
+  same = "In an instance: amounts read outside with your current stats (the game's text inside overstates low ranks).",
+  other = "In an instance: amounts read outside with other gear, buffs or level (none yet with your current "
+    .. "bonus healing). Step outside like this to update them.",
+  instance = "In an instance with no reading from outside yet: the game's text here overstates low ranks, "
+    .. "so these may be too high.",
+}
 local PREFIX = "|cff4fc3f7HealRanks|r: "
 
 local db, char -- HealRanksDB, and this character's table in it (slots = picks, spells = shown spells)
@@ -52,6 +64,7 @@ local retries = 0
 local BOOK_RETRIES, BOOK_RETRY_DELAY, LATE_REREAD = 10, 3, 20
 local settle = { tries = 0, queued = false, size = nil }
 local defaultSpells -- below
+local readingSettled -- below
 local core = {} -- what Options.lua uses
 ns.core = core
 
@@ -272,21 +285,75 @@ local function description(id)
   return C_Spell.GetSpellDescription and plain(C_Spell.GetSpellDescription(id))
 end
 
--- One rank's numbers from its live text (spell power included; no crits or overheal). Nil, true
--- while the client hasn't loaded the text; nil, false when the text has no amount.
-local function readStats(id)
+-- In a dungeon or raid, where the spell text overstates low ranks (other instance types weren't seen to,
+-- so they use the live text) ...
+local function inDungeon()
+  if not IsInInstance then
+    return false
+  end
+  local inside, kind = IsInInstance()
+  return plain(inside) == true and (kind == "party" or kind == "raid")
+end
+
+-- ... and in any instance at all, where nothing is remembered (battlegrounds weren't checked).
+local function inAnyInstance()
+  if not IsInInstance then
+    return false
+  end
+  return plain((IsInInstance())) == true
+end
+
+-- Level and bonus healing (R.StatKey). Out of combat.
+local function statParts()
+  local level = plain(UnitLevel("player"))
+  local healing = type(GetSpellBonusHealing) == "function" and plain(GetSpellBonusHealing()) or nil
+  return level, healing
+end
+
+local function nextReadingSeq()
+  char.readingSeq = (tonumber(char.readingSeq) or 0) + 1
+  return char.readingSeq
+end
+
+-- One rank's numbers (spell power included; no crits or overheal). Nil, true while the client hasn't
+-- loaded the text; nil, false when the text has no amount. `stat` = { key, level, healing, inside,
+-- record }. Outside, the amount comes from the live text and, when stat.record, is remembered
+-- (R.RememberReading); in a dungeon or raid a remembered one is used and `source` says which: "same"
+-- (these stats), "other" (other stats) or "instance" (none remembered: the live text, maybe too high).
+-- Cost, cast time and jumps always come from the live spell.
+local function readStats(id, stat)
   local desc = description(id)
   local unloaded = type(desc) ~= "string" or desc == ""
   local lo, hi, over = R.ParseAmount(desc)
-  if not lo then
-    if unloaded and C_Spell.RequestLoadSpellData then
+  local source
+  if unloaded then
+    -- the text tells the duration and jumps too: wait for it, inside as well
+    if C_Spell.RequestLoadSpellData then
       C_Spell.RequestLoadSpellData(id)
     end
-    return nil, unloaded
+    return nil, true
+  end
+  if stat.inside then
+    local rlo, rhi, match, rkey = R.LookupReading(char.readings, stat.key, id, stat.level, stat.healing)
+    if rlo then
+      lo, hi, source = rlo, rhi, match
+      char.readings[rkey].n = nextReadingSeq() -- used: kept
+    elseif lo then
+      source = "instance"
+    end
+  elseif lo and stat.record then
+    R.RememberReading(char.readings, stat.key, stat.level, stat.healing, id, lo, hi, nextReadingSeq())
+  end
+  if not lo then
+    return nil, false
   end
   local info = C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(id)
   local castMs = type(info) == "table" and plain(info.castTime) or nil
-  return R.Stats(lo, hi, castMs, manaCost(id), over, R.ParseJumps(desc))
+  local s = R.Stats(lo, hi, castMs, manaCost(id), over, R.ParseJumps(desc))
+  if s then
+    s.source = source
+  end
+  return s
 end
 
 -- Which ranked spells heal, from their top rank's text. A text not loaded yet is requested and
@@ -334,6 +401,10 @@ local function redraw()
       row.avgText:SetText(s and R.Fmt(s.avg) or "?")
       row.hpsText:SetText(s and (s.hps and (R.Fmt(s.hps) .. "/s") or "?") or "")
       row.hpmText:SetText(s and s.hpm and (R.Fmt(s.hpm, 2) .. "/m") or "")
+      local c = SOURCE_COLOURS[s and s.source or "live"]
+      for _, key in ipairs({ "avgText", "hpsText", "hpmText" }) do
+        row[key]:SetTextColor(c[1], c[2], c[3])
+      end
       for slot = 1, count() do
         local badge = row.badges[slot]
         local lit = active[slot] == r.id
@@ -365,7 +436,14 @@ local function showTooltip(row)
     GameTooltip:AddLine(string.format("%s s cast, %s mana", R.Fmt(s.cast, 1), R.Fmt(s.cost)), 1, 1, 1)
     GameTooltip:AddLine(string.format("%s per second of casting, %s per mana%s", R.Fmt(s.hps),
       s.hpm and R.Fmt(s.hpm, 2) or "?", s.targets and (", all " .. s.targets .. " targets hit") or ""), 1, 1, 1)
-    GameTooltip:AddLine("From the spell's own text: your spell power, no crits or overheal.", 0.6, 0.6, 0.6, true)
+    local from = s.source == "same" and "From the spell's text, read outside: your spell power"
+      or s.source == "other" and "From the spell's text, read outside: the spell power you had then"
+      or "From the spell's own text: your spell power"
+    GameTooltip:AddLine(from .. ", no crits or overheal.", 0.6, 0.6, 0.6, true)
+    if s.source then
+      local c = SOURCE_COLOURS[s.source]
+      GameTooltip:AddLine(SOURCE_NOTES[s.source], c[1], c[2], c[3], true)
+    end
   else
     GameTooltip:AddLine("No numbers (the spell's text has none, or it hasn't loaded).", 0.6, 0.6, 0.6, true)
   end
@@ -636,6 +714,29 @@ end
 
 local scheduleStats
 
+-- A reading is remembered only once level and bonus healing have held for READING_SETTLE seconds, with
+-- no stat-changing event in between (STAT_EVENTS restart the wait), and ZONE_SETTLE seconds have passed
+-- since a loading screen: gear swaps and procs pass through brief states, and leaving an instance the
+-- text can still be the instance's for a moment. Until then the stats are read again (at most 5 times
+-- in a row for one state). Times are GetTime() seconds.
+local READING_SETTLE, ZONE_SETTLE = 3, 5
+local STAT_EVENTS = { PLAYER_EQUIPMENT_CHANGED = true, PLAYER_DAMAGE_DONE_MODS = true, SPELLS_CHANGED = true,
+  TRAIT_CONFIG_UPDATED = true, PLAYER_TALENT_UPDATE = true, PLAYER_ENTERING_WORLD = true }
+local zoneAt = -math.huge -- the last PLAYER_ENTERING_WORLD
+local keySeen -- { key, since }
+local settleQueued = false
+local settleRuns = 0
+
+readingSettled = function(key)
+  local now = GetTime()
+  if not keySeen or keySeen.key ~= key then
+    keySeen = { key = key, since = now }
+    settleRuns = 0 -- a new state: its own follow-up reads
+    return false
+  end
+  return now - keySeen.since >= READING_SETTLE and now - zoneAt >= ZONE_SETTLE
+end
+
 local function refreshStats()
   statsQueued = false
   if inCombat() then
@@ -643,15 +744,42 @@ local function refreshStats()
     return
   end
   local missing = classifySpells()
+  local level, healing = statParts()
+  local key = R.StatKey(level, healing)
+  local stat = { key = key, level = level, healing = healing, inside = inDungeon() }
+  local outside = not inAnyInstance()
+  -- just out of an instance the text may still be the instance's: keep the numbers shown until it settles
+  local zoning = not stat.inside and GetTime() - zoneAt < ZONE_SETTLE
+  stat.record = outside and key ~= nil and readingSettled(key)
+  if stat.inside and key == nil then
+    missing = true -- stats not known yet: read again rather than settle for another set
+  end
   for _, group in ipairs(shown) do
     for _, r in ipairs(group.ranks) do
-      local s, unloaded = readStats(r.id)
-      if s then
+      local s, unloaded = readStats(r.id, stat)
+      if zoning and stats[r.id] then
+        -- kept (a follow-up read comes once the zone has settled)
+      elseif s then
         stats[r.id] = s
-      elseif unloaded then
-        missing = true
+      else
+        if unloaded then
+          missing = true
+        end
+        local old = stats[r.id]
+        if old and (old.source ~= nil) ~= stat.inside then
+          stats[r.id] = nil -- read in or out of a dungeon, and no longer true
+        end
       end
     end
+  end
+  if ((outside and key ~= nil and not stat.record) or zoning) and not settleQueued and settleRuns < 5 then
+    settleRuns = settleRuns + 1
+    -- read again once the stats have held, to remember this set
+    settleQueued = true
+    C_Timer.After(READING_SETTLE + 1, function()
+      settleQueued = false
+      scheduleStats(0)
+    end)
   end
   redraw()
   refreshOptions()
@@ -1010,6 +1138,7 @@ local function init()
     char = db.chars[key]
   end
   char.slots = type(char.slots) == "table" and char.slots or {}
+  char.readings = type(char.readings) == "table" and char.readings or {} -- outside amounts (R.RememberReading)
   if type(char.spells) ~= "table" then
     -- First use. 0.2 and earlier showed Healing Wave only, which is a shaman's default anyway.
     char.spells = defaultSpells()
@@ -1040,6 +1169,11 @@ events:SetScript("OnEvent", function(_, event)
     class = select(2, UnitClass("player"))
     init()
   elseif event == "SPELLS_CHANGED" or event == "PLAYER_ENTERING_WORLD" then
+    if event == "PLAYER_ENTERING_WORLD" then
+      zoneAt = GetTime()
+      settleRuns = 0
+    end
+    keySeen = nil -- stats may change: wait for them to hold again
     rereadBook()
   elseif event == "PLAYER_REGEN_ENABLED" then
     afterCombat()
@@ -1051,6 +1185,9 @@ events:SetScript("OnEvent", function(_, event)
       ns.Options.Refresh(true) -- InCombatLockdown is still false while this runs
     end
   else
+    if STAT_EVENTS[event] then
+      keySeen = nil -- stats may change: wait for them to hold again
+    end
     scheduleStats()
   end
 end)

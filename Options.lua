@@ -30,6 +30,13 @@ local SETUP_TEXT = table.concat({
     .. "(a held Self Cast key overrides the mouseover).",
 }, "\n")
 
+local DUNGEON_TEXT = "Inside dungeons and raids, WoW Forever's spell text overstates low ranks: it leaves out the "
+  .. "penalty for ranks learned far below your level, but the heals themselves don't change. So in an instance "
+  .. "HealRanks shows the amounts it last read outside at the same level and bonus healing, which covers "
+  .. "gear sets and buffs. |cffffd100Yellow|r numbers were read outside with other gear, buffs or level; "
+  .. "|cffff8033orange|r ones come from inside and may be too high. Step outside once in each set of gear you "
+  .. "heal in to record it."
+
 -- --------------------------------------------------------------------------- widgets
 
 local function label(parent, text, font, x, y, width)
@@ -221,6 +228,13 @@ local function build()
     core.SetBgAlpha(core.Settings().bgAlpha + 0.1)
     O.Refresh()
   end)
+
+  local dungeons = section("In dungeons", 80)
+  controls.dungeonNote = label(dungeons, DUNGEON_TEXT, "GameFontHighlightSmall", 16, -20, WIDTH - 32)
+  local noteHeight = controls.dungeonNote.GetStringHeight and controls.dungeonNote:GetStringHeight()
+  if type(noteHeight) == "number" and noteHeight > 0 then
+    dungeons:SetHeight(noteHeight + 26)
+  end
 
   local pos = section("Position", 84)
   controls.lock = check(pos, "Lock (unlock to drag the stack by its bar)", 16, -20, function(self)

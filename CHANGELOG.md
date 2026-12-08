@@ -1,5 +1,12 @@
 # HealRanks
 
+## 0.4.0
+
+- Inside dungeons and raids, WoW Forever's spell text overstates low ranks (often more than double), while the
+  heals themselves don't change. HealRanks now remembers each rank's amount read outside, per level and bonus healing
+  (so per gear set and buffs), and uses it inside. Yellow numbers were read with other gear;
+  orange ones come from inside, with nothing read outside yet. The options explain this.
+
 ## 0.3.5
 
 - Chain Heal (and any spell whose text says it jumps to more targets) shows its per second and per mana figures

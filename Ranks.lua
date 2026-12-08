@@ -215,6 +215,81 @@ function R.Stats(minAmount, maxAmount, castMs, cost, over, targets, factor)
   return s
 end
 
+-- Inside dungeons and raids Forever's spell text overstates low ranks (it leaves out the penalty for ranks
+-- learned far below your level; the heals themselves don't change: seen 2026-12-08, Ragefire Chasm). So each
+-- rank's amount read outside is remembered per level and bonus healing (one set per gear and buff state,
+-- shared by every spell), and used inside. A talent or percentage effect that changes heals without
+-- changing bonus healing isn't told apart.
+R.MAX_READING_SETS = 12
+
+-- The key for a set of readings: level and bonus healing. Nil unless both are known.
+function R.StatKey(level, healing)
+  if type(level) ~= "number" or type(healing) ~= "number" then
+    return nil
+  end
+  return level .. ":" .. healing
+end
+
+-- Remember one rank's outside amount in the set for `key` (level, healing).
+-- store: [key] = { n, level, healing, spells = { [id] = { min, max } } }; n orders the sets by last
+-- use (a counter, so there are no ties). Keeps the `max` sets used last.
+function R.RememberReading(store, key, level, healing, id, minAmount, maxAmount, n, max)
+  local set = store[key]
+  if type(set) ~= "table" or type(set.spells) ~= "table" then
+    set = { spells = {} }
+    store[key] = set
+  end
+  set.n, set.level, set.healing = n, level, healing
+  set.spells[id] = { minAmount, maxAmount }
+  local count, oldestKey, oldestN = 0, nil, nil
+  for k, s in pairs(store) do
+    count = count + 1
+    local sn = type(s) == "table" and tonumber(s.n) or 0
+    if k ~= key and (oldestN == nil or sn < oldestN) then
+      oldestKey, oldestN = k, sn
+    end
+  end
+  if count > (max or R.MAX_READING_SETS) and oldestKey then
+    store[oldestKey] = nil
+  end
+end
+
+-- A remembered amount for a rank: min, max, "same" (the set for `key`) or "other", and that set's
+-- key. "other" is the best set that has the rank: this level first, then the closest bonus healing,
+-- then the one used last. Nil when there is none. A nil key never matches "same".
+function R.LookupReading(store, key, id, level, healing)
+  local set = key and store[key]
+  local r = type(set) == "table" and type(set.spells) == "table" and set.spells[id]
+  if type(r) == "table" and r[1] then
+    return r[1], r[2], "same", key
+  end
+  local best, bestKey, bestScore
+  for k, s in pairs(store) do
+    local x = type(s) == "table" and type(s.spells) == "table" and s.spells[id]
+    if type(x) == "table" and x[1] then
+      local gap = (type(healing) == "number" and type(s.healing) == "number") and math.abs(s.healing - healing) or 1e6
+      -- compared in order: level, healing gap, last use
+      local score = { s.level == level and 1 or 0, -gap, tonumber(s.n) or 0 }
+      local better = bestScore == nil
+      if not better then
+        for i = 1, 3 do
+          if score[i] ~= bestScore[i] then
+            better = score[i] > bestScore[i]
+            break
+          end
+        end
+      end
+      if better then
+        best, bestKey, bestScore = x, k, score
+      end
+    end
+  end
+  if best then
+    return best[1], best[2], "other", bestKey
+  end
+  return nil
+end
+
 -- Spellbook entries ({ id, rank }) in rank order; entries without a rank number keep their
 -- spellbook order after the numbered ones.
 function R.SortRanks(list)

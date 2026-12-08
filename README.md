@@ -14,6 +14,9 @@ in combat.
 - Each rank shows its average amount, amount per second of casting and per mana, read from the spell's own
   tooltip (your spell power included). Over-time heals show their total. Jumping heals (Chain Heal) count every
   target in their per second and per mana figures.
+- Inside dungeons and raids the game's spell text overstates low ranks (the heals don't change), so HealRanks uses
+  the amounts it read outside with the same gear and buffs. Yellow: read with other gear; orange: inside, may be
+  too high.
 - Coloured key badges show which rank is on which key.
 - New ranks appear as you learn them.
 - Options (Options > AddOns > HealRanks, or `/healranks`): which spells, how many keys (1-9), when the stack shows

@@ -56,6 +56,35 @@ function tests.stats()
   T.eq(R.Stats(10, 20, 1000, 5).total, 15)
 end
 
+function tests.readings_remembered_and_looked_up()
+  local R = loadRanks()
+  T.eq(R.StatKey(48, 328), "48:328")
+  T.eq(R.StatKey(48, nil), nil, "unknown healing")
+  T.eq(R.StatKey(nil, 328), nil)
+  local store = {}
+  T.eq(R.LookupReading(store, "48:328", 547, 48, 328), nil)
+  R.RememberReading(store, "48:328", 48, 328, 547, 206, 240, 1)
+  R.RememberReading(store, "48:100", 48, 100, 547, 180, 210, 2)
+  R.RememberReading(store, "48:328", 48, 328, 939, 838, 913, 3) -- another spell, same set
+  T.eq({ R.LookupReading(store, "48:328", 547, 48, 328) }, { 206, 240, "same", "48:328" })
+  T.eq({ R.LookupReading(store, "48:300", 547, 48, 300) }, { 206, 240, "other", "48:328" }, "closest healing")
+  T.eq({ R.LookupReading(store, "48:120", 547, 48, 120) }, { 180, 210, "other", "48:100" })
+  T.eq({ R.LookupReading(store, nil, 547, 48, nil) }, { 206, 240, "other", "48:328" }, "nil key: used last")
+  T.eq(R.LookupReading(store, "48:328", 8005, 48, 328), nil)
+  R.RememberReading(store, "49:328", 49, 328, 547, 300, 330, 4)
+  T.eq({ R.LookupReading(store, "48:300", 547, 48, 300) }, { 206, 240, "other", "48:328" }, "this level first")
+  T.eq({ R.LookupReading(store, "50:328", 547, 50, 328) }, { 300, 330, "other", "49:328" }, "else the closest")
+  for i = 1, 20 do
+    R.RememberReading(store, "k" .. i, 48, i, 547, i, i, 100 + i, 5)
+  end
+  local n = 0
+  for _ in pairs(store) do
+    n = n + 1
+  end
+  T.eq(n, 5, "only the sets used last kept")
+  T.ok(store.k20 and store.k16 and not store.k15 and not store["48:328"])
+end
+
 function tests.parse_jumps()
   local R = loadRanks()
   T.eq({ R.ParseJumps("Heals the friendly target for 299 to 336, then jumps to heal additional nearby targets.  If "
@@ -235,6 +264,7 @@ local function newEnv(opts)
   function Region:SetPoint(_, _, _, x, y) self.x, self.y = x, y end
   function Region:ClearAllPoints() self.x, self.y = nil, nil end
   function Region:SetWidth(w) self.w = w end
+  function Region:SetTextColor(r, g, b) self.color = { r, g, b } end
   function Region:SetSize(w, h) self.w, self.h = w, h end
   function Region:Show() self.shown = true end
   function Region:Hide() self.shown = false end
@@ -448,6 +478,11 @@ local function newEnv(opts)
   end
   _G.issecretvalue = function(v) return env.secret[v] == true end
   _G.UnitClass = function() return "Class", env.class end
+  _G.UnitLevel = function() return env.level or 46 end
+  _G.time = function() return env.now or 0 end
+  _G.GetTime = function() return env.now or 0 end
+  _G.GetSpellBonusHealing = function() return env.healing or 118 end
+  _G.IsInInstance = function() return env.instance ~= nil, env.instance or "none" end
   _G.UNKNOWNOBJECT = "Unknown"
   _G.UnitName = function() return opts.first or "Test", opts.last or "Shaman" end
   _G.C_EventUtils = not opts.noEventUtils and {
@@ -865,6 +900,161 @@ function tests.stats_refresh_waits_for_combat_end()
   env.combat = false
   env.fire("PLAYER_REGEN_ENABLED")
   T.eq(rowFor(env, 8005).avgText.text, "868")
+end
+
+-- Inside an instance the spell text overstates low ranks: the amounts read outside are used.
+local function settle(env)
+  for _ = 1, 3 do
+    env.now = (env.now or 0) + 10
+    env.runTimers()
+  end
+end
+
+local function setRank3(env, factor)
+  local s = env.base3 or env.spells[3]
+  env.base3 = s
+  env.spells[3] = { s[1], s[2], s[3] * factor, s[4] * factor, s[5], s[6] }
+end
+
+function tests.instance_uses_amounts_read_outside()
+  local env = newEnv()
+  env.load({ locked = true })
+  settle(env)
+  local id = env.spells[3][1]
+  local outside = rowFor(env, id).avgText.text
+  setRank3(env, 2) -- the in-instance text
+  env.instance = "party"
+  env.fire("PLAYER_ENTERING_WORLD")
+  settle(env)
+  local row = rowFor(env, id)
+  T.eq(row.avgText.text, outside, "the outside amount")
+  T.eq(row.avgText.color, { 1, 1, 1 })
+  env.enter(row)
+  local text = table.concat(GameTooltip.lines, "\n")
+  T.ok(text:find("read outside with your current stats", 1, true) and text:find("text, read outside", 1, true), text)
+  env.leave(row)
+
+  env.healing = 300 -- a healing set put on inside
+  env.fire("PLAYER_EQUIPMENT_CHANGED")
+  settle(env)
+  T.eq(row.avgText.text, outside, "the set used last")
+  T.eq(row.avgText.color, { 1, 0.82, 0 }, "yellow: other stats")
+
+  env.instance = nil -- out in the new gear: the text is still the instance's for a moment
+  env.fire("PLAYER_ENTERING_WORLD")
+  env.runTimers()
+  setRank3(env, 1.5) -- the real outside text with this gear
+  settle(env)
+  local newer = row.avgText.text
+  T.ok(newer ~= outside, "the live text outside")
+  env.instance = "party"
+  setRank3(env, 2)
+  env.fire("PLAYER_ENTERING_WORLD")
+  settle(env)
+  T.eq(row.avgText.text, newer, "the outside reading, not the instance text seen while leaving")
+  T.eq(row.avgText.color, { 1, 1, 1 }, "read with these stats")
+end
+
+function tests.readings_wait_for_stats_to_hold()
+  local env = newEnv()
+  env.load({ locked = true })
+  env.runTimers()
+  T.eq(next(HealRanksDB.chars["Test Shaman"].readings), nil, "nothing remembered straight away")
+  settle(env)
+  T.ok(next(HealRanksDB.chars["Test Shaman"].readings), "remembered once the stats held")
+  local sets = 0
+  for _ = 1, 5 do -- a gear swap passing through brief states
+    env.healing = (env.healing or 118) + 7
+    env.fire("PLAYER_EQUIPMENT_CHANGED")
+    env.runTimers()
+  end
+  for _ in pairs(HealRanksDB.chars["Test Shaman"].readings) do
+    sets = sets + 1
+  end
+  T.eq(sets, 1, "brief states aren't remembered")
+end
+
+function tests.instance_without_readings_marked()
+  local env = newEnv()
+  env.instance = "raid"
+  env.load({ locked = true })
+  settle(env)
+  local id = env.spells[3][1]
+  local row = rowFor(env, id)
+  T.ok(row.avgText.text ~= "?", "the live text")
+  T.eq(row.avgText.color, { 1, 0.5, 0.2 }, "orange: may be too high")
+  env.enter(row)
+  T.ok(table.concat(GameTooltip.lines, "\n"):find("may be too high", 1, true))
+  env.leave(row)
+  T.eq(next(HealRanksDB.chars["Test Shaman"].readings), nil, "nothing remembered from inside")
+  env.instance = "pvp"
+  env.fire("PLAYER_ENTERING_WORLD")
+  settle(env)
+  T.eq(row.avgText.color, { 1, 1, 1 }, "battlegrounds use the live text")
+  T.eq(next(HealRanksDB.chars["Test Shaman"].readings), nil, "... and remember nothing")
+end
+
+function tests.instance_waits_for_unloaded_text()
+  local env = newEnv()
+  env.load({ locked = true })
+  SlashCmdList.HEALRANKS("")
+  spellCheck(env, "Chain Heal"):UserClick()
+  settle(env) -- read and remembered outside
+  env.instance = "party"
+  env.unloadedIds = { [1064] = true } -- in, and its text not loaded yet
+  env.fire("PLAYER_ENTERING_WORLD")
+  env.runTimers()
+  T.eq(rowFor(env, 1064).avgText.text, "?", "no numbers from a reading without the text")
+  T.ok(#env.timers > 0, "read again")
+  env.unloadedIds = nil
+  settle(env)
+  T.eq(rowFor(env, 1064).hpsText.text, "222/s", "with the text: all 3 targets")
+end
+
+function tests.leaving_keeps_numbers_until_settled()
+  local env = newEnv()
+  env.load({ locked = true })
+  settle(env)
+  local id = env.spells[3][1]
+  local outside = rowFor(env, id).avgText.text
+  setRank3(env, 2)
+  env.instance = "party"
+  env.fire("PLAYER_ENTERING_WORLD")
+  settle(env)
+  env.instance = nil -- out, the text still the instance's
+  env.fire("PLAYER_ENTERING_WORLD")
+  env.runTimers()
+  T.eq(rowFor(env, id).avgText.text, outside, "not the instance's text while zoning")
+  setRank3(env, 1)
+  settle(env)
+  T.eq(rowFor(env, id).avgText.text, outside)
+  T.eq(rowFor(env, id).avgText.color, { 1, 1, 1 })
+end
+
+function tests.gear_swap_back_to_a_known_set_waits()
+  local env = newEnv()
+  env.load({ locked = true })
+  settle(env)
+  local id = env.spells[3][1]
+  local before = HealRanksDB.chars["Test Shaman"].readings["46:118"].spells[id][1]
+  setRank3(env, 3) -- the text already shows new gear while bonus healing still reads the old value
+  env.fire("PLAYER_EQUIPMENT_CHANGED")
+  env.runTimers()
+  T.eq(HealRanksDB.chars["Test Shaman"].readings["46:118"].spells[id][1], before, "not recorded mid-swap")
+end
+
+function tests.later_swaps_still_remembered()
+  local env = newEnv()
+  env.load({ locked = true })
+  for _ = 1, 8 do -- a run of brief states uses up the follow-up reads
+    env.healing = (env.healing or 118) + 1
+    env.fire("UNIT_AURA", "player")
+    env.runTimers()
+  end
+  env.healing = 400 -- then a healing set, with one event
+  env.fire("PLAYER_EQUIPMENT_CHANGED")
+  settle(env)
+  T.ok(HealRanksDB.chars["Test Shaman"].readings["46:400"], "remembered by the follow-up read")
 end
 
 function tests.priest_defaults_and_over_time_heals()
