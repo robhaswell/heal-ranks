@@ -1074,6 +1074,19 @@ function tests.leaving_keeps_numbers_until_settled()
   T.eq(rowFor(env, id).avgText.color, { 1, 1, 1 })
 end
 
+function tests.login_does_not_hold_first_numbers()
+  local env = newEnv()
+  env.load({ locked = true })
+  env.fire("PLAYER_ENTERING_WORLD")
+  env.runTimers()
+  local id = env.spells[3][1]
+  local first = rowFor(env, id).avgText.text
+  setRank3(env, 2) -- talents arrive a moment after login
+  env.fire("SPELLS_CHANGED")
+  env.runTimers()
+  T.ok(rowFor(env, id).avgText.text ~= first, "the new numbers are shown at once")
+end
+
 function tests.gear_swap_back_to_a_known_set_waits()
   local env = newEnv()
   env.load({ locked = true })

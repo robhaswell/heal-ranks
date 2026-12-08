@@ -3,7 +3,7 @@
 ## Notes: Columns of your spell ranks beside the party frames: hover a rank and press a number key to put that rank on that key, in combat too. Shows each rank's average, per second and per mana. Any class; healers start with their heals.
 ## Author: Rob Haswell
 ## X-License: MIT
-## Version: 0.4.1
+## Version: 0.4.2
 ## IconTexture: Interface\Icons\Spell_Nature_MagicImmunity
 ## SavedVariables: HealRanksDB
 ## OptionalDeps: LibSharedMedia-3.0, SharedMedia

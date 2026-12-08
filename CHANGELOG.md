@@ -1,5 +1,11 @@
 # HealRanks
 
+## 0.4.2
+
+- After logging in (or any loading screen other than leaving a dungeon), the numbers update as soon as the
+  spell text does again. 0.4.0's hold for leaving a dungeon kept the incomplete first reading at login for
+  5 seconds.
+
 ## 0.4.1
 
 - Inside a dungeon in gear HealRanks hasn't seen outside, it works each rank's amount out from readings taken

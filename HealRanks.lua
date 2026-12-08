@@ -773,7 +773,7 @@ local function refreshStats()
   local key = R.StatKey(level, healing)
   local stat = { key = key, level = level, healing = healing, inside = inDungeon() }
   local outside = not inAnyInstance()
-  -- just out of an instance the text may still be the instance's: keep the numbers shown until it settles
+  -- just out of a dungeon the text may still be the dungeon's: keep its numbers until it settles
   local zoning = not stat.inside and GetTime() - zoneAt < ZONE_SETTLE
   stat.record = outside and key ~= nil and readingSettled(key)
   if stat.inside and key == nil then
@@ -782,8 +782,9 @@ local function refreshStats()
   for _, group in ipairs(shown) do
     for _, r in ipairs(group.ranks) do
       local s, unloaded = readStats(r.id, stat)
-      if zoning and stats[r.id] then
-        -- kept (a follow-up read comes once the zone has settled)
+      if zoning and stats[r.id] and stats[r.id].source ~= nil then
+        -- just out of a dungeon: its numbers kept (a follow-up read comes once the zone has settled).
+        -- Other loading screens (login, a portal) keep nothing: their first reads are often incomplete.
       elseif s then
         stats[r.id] = s
       else
